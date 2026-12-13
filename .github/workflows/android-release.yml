@@ -2,14 +2,12 @@ name: Android CI & Release Build
 
 on:
   push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
   workflow_dispatch:
-    inputs:
-      release_build:
-        description: "Build signed release AAB (requires signing secrets)"
-        required: false
-        default: "true"
 
 jobs:
   build-and-test:
@@ -28,8 +26,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK & accept licenses
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "${SDK_DIR}/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "${SDK_DIR}/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "${SDK_DIR}/licenses/android-sdk-preview-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "${SDK_DIR}/licenses/google-gdk-license"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -40,7 +43,7 @@ jobs:
       - name: Generate debug keystore for CI if missing
         run: |
           if [ ! -f "${GITHUB_WORKSPACE}/debug.keystore" ]; then
-            keytool -genkeypair -v \
+            keytool -genkeypair -noprompt \
               -keystore "${GITHUB_WORKSPACE}/debug.keystore" \
               -storepass android \
               -alias androiddebugkey \
@@ -51,11 +54,8 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest
-
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug
+        run: ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -63,40 +63,53 @@ jobs:
           name: bluetooth-guard-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
-      - name: Decode upload keystore (if configured)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+      - name: Run unit & Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --stacktrace
+
+      - name: Build Signed Release AAB (if signing secrets configured)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > "${GITHUB_WORKSPACE}/my-upload-key.jks"
-
-      - name: Build Signed Release AAB
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:bundleRelease
+        run: |
+          if [ -n "${KEYSTORE_BASE64}" ] && [ -n "${STORE_PASSWORD}" ] && [ -n "${KEY_PASSWORD}" ]; then
+            echo "${KEYSTORE_BASE64}" | base64 --decode > "${GITHUB_WORKSPACE}/my-upload-key.jks"
+            export KEYSTORE_PATH="${GITHUB_WORKSPACE}/my-upload-key.jks"
+            ./gradlew :app:bundleRelease --no-daemon --no-configuration-cache --stacktrace
+          else
+            echo "Release signing secrets not configured; skipping bundleRelease."
+          fi
 
-      - name: Upload Signed Release AAB artifact
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+      - name: Upload Signed Release AAB artifact (if built)
         uses: actions/upload-artifact@v4
         with:
           name: bluetooth-guard-release-aab
           path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: ignore
 
       - name: Publish GitHub Release with APK / AAB
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0-build-{0}', github.run_number) }}
-          name: Bluetooth Guard (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Build #{0}', github.run_number) }})
-          generate_release_notes: true
-          fail_on_unmatched_files: false
-          files: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/bundle/release/*.aab
+        continue-on-error: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            TAG_NAME="v1.0-build-${GITHUB_RUN_NUMBER}"
+          fi
+          ASSETS=()
+          for f in app/build/outputs/apk/debug/*.apk app/build/outputs/bundle/release/*.aab; do
+            if [ -f "$f" ]; then
+              ASSETS+=("$f")
+            fi
+          done
+          if [ ${#ASSETS[@]} -gt 0 ]; then
+            gh release create "${TAG_NAME}" "${ASSETS[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "Bluetooth Guard (${TAG_NAME})" \
+              --notes "Automated build from commit ${GITHUB_SHA}." \
+              || gh release upload "${TAG_NAME}" "${ASSETS[@]}" --clobber
+          fi
 
       - name: Cleanup keystores
         if: always()
