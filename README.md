@@ -53,36 +53,6 @@ See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md) for full details.
 
 ---
 
-## Build, Test & CI/CD
-
-### GitHub Actions Automated Builds
-Every push to `main`/`master`, pull request, or manual run via **Actions → Android CI & Release Build → Run workflow** automatically:
-1. Builds an installable debug `.apk` (`:app:assembleDebug`).
-2. Runs unit and Robolectric tests (`:app:testDebugUnitTest`).
-3. Runs Android Lint (`:app:lintDebug`) and verifies release R8 shrinking (`:app:minifyReleaseWithR8`).
-4. Publishes the `.apk` (and `.aab` if signing secrets are configured) under **Artifacts** and **GitHub Releases** on branch/tag pushes.
-
-#### Signed Google Play `.aab` Builds
-To attach a signed release `.aab` from GitHub Actions, add these secrets under **Settings → Secrets and variables → Actions**:
-- `KEYSTORE_BASE64`: Base64-encoded upload keystore (`.jks`) with key alias `upload`
-- `STORE_PASSWORD`: Upload keystore password
-- `KEY_PASSWORD`: Key password for the `upload` alias
-
-### Local Development
-```bash
-# Run unit & Robolectric tests
-./gradlew :app:testDebugUnitTest
-
-# Run Android Lint & verify release R8 minification
-./gradlew :app:lintDebug :app:minifyReleaseWithR8
-
-# Build debug APK
-./gradlew :app:assembleDebug
-
-# Build signed release AAB (requires release signing env vars)
-./gradlew :app:bundleRelease
-```
-
 ---
 
 ## Tech Stack
