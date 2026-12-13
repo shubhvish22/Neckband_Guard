@@ -27,7 +27,7 @@ data class AppSettings(
   val deviceAliases: Map<String, String> = emptyMap(),
   val alertWhenUnlocked: Boolean = false,
   val pocketDetectionEnabled: Boolean = true,
-  val idleScreenTimeoutSeconds: Int = 60,
+  val idleScreenTimeoutSeconds: Int = 30,
   val graceDelaySeconds: Int = 5,
   val dedupCooldownSeconds: Int = 5,
   val callSuppressionEnabled: Boolean = true,

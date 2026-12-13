@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +17,9 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.example.guard.AlarmStateHolder
 import com.example.service.BluetoothGuardService
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class PairedBluetoothDevice(
   val name: String,
@@ -62,7 +66,10 @@ object BluetoothMonitorHelper {
   }
 
   @SuppressLint("MissingPermission")
-  fun getPairedDevices(context: Context): List<PairedBluetoothDevice> {
+  fun getPairedDevices(
+    context: Context,
+    extraConnectedAddresses: Set<String> = emptySet(),
+  ): List<PairedBluetoothDevice> {
     if (!hasBluetoothConnectPermission(context)) return emptyList()
     val adapter = getBluetoothAdapter(context) ?: return emptyList()
     val bonded = runCatching { adapter.bondedDevices }.getOrNull() ?: return emptyList()
@@ -74,14 +81,77 @@ object BluetoothMonitorHelper {
         val displayName = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: addr
         val connectedByReflection = isDeviceConnectedReflective(device)
         val connectedByEvents = connectedMap.containsKey(addr)
+        val connectedByProxy = addr in extraConnectedAddresses
         PairedBluetoothDevice(
           name = displayName,
           address = addr,
           categoryLabel = resolveDeviceCategory(device),
-          isConnected = connectedByReflection || connectedByEvents,
+          isConnected = connectedByReflection || connectedByEvents || connectedByProxy,
         )
       }
       .sortedWith(compareByDescending<PairedBluetoothDevice> { it.isConnected }.thenBy { it.name.lowercase() })
+  }
+
+  @SuppressLint("MissingPermission")
+  suspend fun fetchConnectedAudioDevices(context: Context): Map<String, String> {
+    if (!hasBluetoothConnectPermission(context)) return emptyMap()
+    val adapter = getBluetoothAdapter(context) ?: return emptyMap()
+    if (!adapter.isEnabled) return emptyMap()
+
+    val profiles =
+      buildList {
+        add(BluetoothProfile.A2DP)
+        add(BluetoothProfile.HEADSET)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          add(BluetoothProfile.LE_AUDIO)
+        }
+      }
+
+    val result = linkedMapOf<String, String>()
+    for (profile in profiles) {
+      val devices = queryProfileConnectedDevices(context, adapter, profile)
+      for (device in devices) {
+        val addr = device.address?.uppercase() ?: continue
+        val name = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: addr
+        result[addr] = name
+      }
+    }
+    return result
+  }
+
+  @SuppressLint("MissingPermission")
+  private suspend fun queryProfileConnectedDevices(
+    context: Context,
+    adapter: BluetoothAdapter,
+    profile: Int,
+  ): List<BluetoothDevice> {
+    return withTimeoutOrNull(1200L) {
+      suspendCancellableCoroutine { cont ->
+        var closed = false
+        val listener =
+          object : BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(profileId: Int, proxy: BluetoothProfile) {
+              val connected = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
+              if (!closed) {
+                closed = true
+                runCatching { adapter.closeProfileProxy(profileId, proxy) }
+              }
+              if (cont.isActive) {
+                cont.resume(connected)
+              }
+            }
+
+            override fun onServiceDisconnected(profileId: Int) = Unit
+          }
+
+        val requested =
+          runCatching { adapter.getProfileProxy(context.applicationContext, listener, profile) }
+            .getOrDefault(false)
+        if (!requested && cont.isActive) {
+          cont.resume(emptyList())
+        }
+      }
+    } ?: emptyList()
   }
 
   @SuppressLint("MissingPermission")

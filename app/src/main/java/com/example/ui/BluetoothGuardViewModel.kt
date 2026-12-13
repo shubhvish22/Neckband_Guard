@@ -1,8 +1,12 @@
 package com.example.ui
 
+import android.app.KeyguardManager
 import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,7 +19,9 @@ import com.example.data.SettingsRepository
 import com.example.data.WatchMode
 import com.example.guard.ActiveAlarmState
 import com.example.guard.AlarmStateHolder
+import com.example.guard.IdleWatchdogState
 import com.example.guard.PendingGraceState
+import com.example.guard.SuppressionReason
 import com.example.service.AlarmPlayer
 import com.example.service.BluetoothGuardService
 import com.example.service.BluetoothGuardTileService
@@ -45,6 +51,11 @@ data class BluetoothGuardUiState(
   val isServiceRunning: Boolean = false,
   val activeAlarm: ActiveAlarmState = ActiveAlarmState(),
   val pendingGrace: PendingGraceState? = null,
+  val idleWatchdog: IdleWatchdogState? = null,
+  val liveStatusMessage: String = "Standing by",
+  val lastSuppressionReason: SuppressionReason? = null,
+  val isScreenUnlockedOn: Boolean = false,
+  val isAudioActive: Boolean = false,
   val connectedDevices: Map<String, String> = emptyMap(),
   val pairedDevices: List<PairedBluetoothDevice> = emptyList(),
   val systemHealth: SystemHealthState = SystemHealthState(),
@@ -72,6 +83,12 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
       systemHealthFlow,
       tickerFlow,
     ) { settings, runtime, paired, health, nowMillis ->
+      val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+      val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+      val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      val isScreenUnlockedOn = (pm?.isInteractive == true) && (km?.isDeviceLocked == false)
+      val isAudioActive = am?.isMusicActive == true
+
       BluetoothGuardUiState(
         settings = settings,
         guardStatus = settings.effectiveStatus(nowMillis),
@@ -79,6 +96,11 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
         isServiceRunning = runtime.isServiceRunning,
         activeAlarm = runtime.activeAlarm,
         pendingGrace = runtime.pendingGrace,
+        idleWatchdog = runtime.idleWatchdog,
+        liveStatusMessage = runtime.liveStatusMessage,
+        lastSuppressionReason = runtime.lastSuppressionReason,
+        isScreenUnlockedOn = isScreenUnlockedOn,
+        isAudioActive = isAudioActive,
         connectedDevices = runtime.connectedDevices,
         pairedDevices = paired,
         systemHealth = health,
@@ -125,10 +147,19 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
     val health = captureSystemHealth()
     systemHealthFlow.value = health
     if (health.hasBluetoothConnect) {
-      val paired = BluetoothMonitorHelper.getPairedDevices(appContext)
-      pairedDevicesFlow.value = paired
+      val initialPaired = BluetoothMonitorHelper.getPairedDevices(appContext)
+      pairedDevicesFlow.value = initialPaired
       viewModelScope.launch {
-        repository.cacheDeviceAliases(paired.associate { it.address to it.name })
+        val proxyConnected = BluetoothMonitorHelper.fetchConnectedAudioDevices(appContext)
+        val updatedPaired =
+          BluetoothMonitorHelper.getPairedDevices(appContext, proxyConnected.keys)
+        pairedDevicesFlow.value = updatedPaired
+        if (AlarmStateHolder.state.value.isServiceRunning) {
+          proxyConnected.forEach { (addr, name) ->
+            AlarmStateHolder.markDeviceConnected(addr, name)
+          }
+        }
+        repository.cacheDeviceAliases(updatedPaired.associate { it.address to it.name })
       }
     } else {
       pairedDevicesFlow.value = emptyList()

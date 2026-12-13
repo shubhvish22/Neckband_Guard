@@ -27,7 +27,10 @@ import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Security
@@ -44,6 +47,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -72,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import com.example.bluetooth.BluetoothMonitorHelper
 import com.example.data.GuardStatus
 import com.example.data.WatchMode
+import com.example.guard.SuppressionReason
 import com.example.ui.BluetoothGuardUiState
 import com.example.ui.components.GuardRadarBackdrop
 import com.example.ui.components.formatDurationMillis
@@ -266,6 +271,135 @@ fun DashboardScreen(
                 }
               }
             }
+
+            AnimatedVisibility(visible = uiState.idleWatchdog != null) {
+              uiState.idleWatchdog?.let { watchdog ->
+                Spacer(modifier = Modifier.height(14.dp))
+                Surface(
+                  shape = MaterialTheme.shapes.medium,
+                  color = MaterialTheme.colorScheme.primaryContainer,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Text(
+                      text =
+                        when {
+                          watchdog.isPausedByAudioOrCall ->
+                            "${watchdog.deviceName}: Audio or call active — sleep timer paused"
+                          watchdog.isMoving ->
+                            "${watchdog.deviceName}: Phone in motion — sleep timer reset (0s / ${watchdog.targetSeconds}s)"
+                          else ->
+                            "${watchdog.deviceName}: Screen still — alerting in ${(watchdog.targetSeconds - watchdog.idleSeconds).coerceAtLeast(0)}s if untouched"
+                        },
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    val progress =
+                      if (watchdog.targetSeconds > 0) {
+                        (watchdog.idleSeconds.toFloat() / watchdog.targetSeconds.toFloat()).coerceIn(0f, 1f)
+                      } else {
+                        0f
+                      }
+                    LinearProgressIndicator(
+                      progress = { progress },
+                      modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Live Guard Status & Telemetry Card
+    item {
+      Card(
+        modifier = Modifier.fillMaxWidth().testTag("live_status_card"),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = Icons.Filled.MonitorHeart,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Text("Live Guard Status", style = MaterialTheme.typography.titleMedium)
+            }
+
+            val serviceColor =
+              if (uiState.isServiceRunning) guardColors.armedAccent
+              else MaterialTheme.colorScheme.onSurfaceVariant
+            Surface(
+              shape = CircleShape,
+              color = serviceColor.copy(alpha = 0.16f),
+            ) {
+              Text(
+                text = if (uiState.isServiceRunning) "Service Running" else "Service Stopped",
+                style = MaterialTheme.typography.labelSmall,
+                color = serviceColor,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              )
+            }
+          }
+
+          Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = uiState.liveStatusMessage,
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.padding(12.dp).testTag("live_status_message"),
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            TelemetryPill(
+              icon = Icons.Filled.PhoneAndroid,
+              label = if (uiState.isScreenUnlockedOn) "Screen ON" else "Locked / Off",
+              active = !uiState.isScreenUnlockedOn,
+              modifier = Modifier.weight(1f),
+            )
+            TelemetryPill(
+              icon = Icons.Filled.MusicNote,
+              label = if (uiState.isAudioActive) "Media Playing" else "No Audio",
+              active = uiState.isAudioActive,
+              modifier = Modifier.weight(1f),
+            )
+            TelemetryPill(
+              icon = Icons.Filled.BluetoothConnected,
+              label = "${uiState.connectedDevices.size} Connected",
+              active = uiState.connectedDevices.isNotEmpty(),
+              modifier = Modifier.weight(1f),
+            )
+          }
+
+          uiState.lastSuppressionReason?.let { reason ->
+            Text(
+              text = "Last evaluation: ${formatSuppressionReason(reason)}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
         }
       }
@@ -884,5 +1018,67 @@ private fun formatHoursAndMinutes(totalMinutes: Int): String {
     h > 0 && m > 0 -> "${h}h ${m}m"
     h > 0 -> "${h}h"
     else -> "${m}m"
+  }
+}
+
+@Composable
+private fun TelemetryPill(
+  icon: ImageVector,
+  label: String,
+  active: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val guardColors = LocalGuardColors.current
+  val containerColor =
+    if (active) guardColors.armedAccent.copy(alpha = 0.14f)
+    else MaterialTheme.colorScheme.surfaceVariant
+  val contentColor =
+    if (active) guardColors.armedAccent
+    else MaterialTheme.colorScheme.onSurfaceVariant
+
+  Surface(
+    modifier = modifier,
+    shape = MaterialTheme.shapes.medium,
+    color = containerColor,
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.Center,
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = contentColor,
+        modifier = Modifier.size(15.dp),
+      )
+      Spacer(modifier = Modifier.width(5.dp))
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = contentColor,
+        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+private fun formatSuppressionReason(reason: SuppressionReason): String {
+  return when (reason) {
+    SuppressionReason.NONE -> "Alarm triggered"
+    SuppressionReason.GUARD_DISARMED -> "Guard disarmed"
+    SuppressionReason.GUARD_SNOOZED -> "Guard snoozed"
+    SuppressionReason.DEVICE_IGNORED -> "Trusted (ignored) device"
+    SuppressionReason.DEVICE_NOT_WATCHED -> "Device not on watched list"
+    SuppressionReason.PHONE_IN_ACTIVE_USE -> "Phone unlocked & actively in use"
+    SuppressionReason.CALL_IN_PROGRESS -> "Active voice or VoIP call"
+    SuppressionReason.INSIDE_QUIET_HOURS -> "Inside Quiet Hours schedule"
+    SuppressionReason.BLUETOOTH_OFF -> "Bluetooth adapter turned off"
+    SuppressionReason.MISSING_PERMISSIONS -> "Missing required permissions"
+    SuppressionReason.ALREADY_RINGING -> "Alarm already ringing"
+    SuppressionReason.WITHIN_DEDUP_COOLDOWN -> "Duplicate profile event skipped"
+    SuppressionReason.DISCONNECTED_BEFORE_GRACE -> "Disconnected before grace delay ended"
   }
 }

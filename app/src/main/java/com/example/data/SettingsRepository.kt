@@ -61,7 +61,7 @@ class SettingsRepository(private val context: Context) {
         deviceAliases = decodeAliasSet(prefs[Keys.DEVICE_ALIASES] ?: emptySet()),
         alertWhenUnlocked = prefs[Keys.ALERT_WHEN_UNLOCKED] ?: false,
         pocketDetectionEnabled = prefs[Keys.POCKET_DETECTION_ENABLED] ?: true,
-        idleScreenTimeoutSeconds = (prefs[Keys.IDLE_SCREEN_TIMEOUT_SECONDS] ?: 60).coerceIn(0, 300),
+        idleScreenTimeoutSeconds = (prefs[Keys.IDLE_SCREEN_TIMEOUT_SECONDS] ?: 30).coerceIn(0, 300),
         graceDelaySeconds = (prefs[Keys.GRACE_DELAY_SECONDS] ?: 5).coerceIn(0, 30),
         dedupCooldownSeconds = (prefs[Keys.DEDUP_COOLDOWN_SECONDS] ?: 5).coerceIn(0, 60),
         callSuppressionEnabled = prefs[Keys.CALL_SUPPRESSION_ENABLED] ?: true,
