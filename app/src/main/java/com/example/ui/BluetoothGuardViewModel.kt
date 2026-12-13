@@ -154,9 +154,17 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
         val updatedPaired =
           BluetoothMonitorHelper.getPairedDevices(appContext, proxyConnected.keys)
         pairedDevicesFlow.value = updatedPaired
-        if (AlarmStateHolder.state.value.isServiceRunning) {
+        if (AlarmStateHolder.state.value.isServiceRunning && proxyConnected.isNotEmpty()) {
+          val knownConnected = AlarmStateHolder.state.value.connectedDevices.keys
+          val hasUntracked = proxyConnected.keys.any { it !in knownConnected }
           proxyConnected.forEach { (addr, name) ->
             AlarmStateHolder.markDeviceConnected(addr, name)
+          }
+          if (hasUntracked) {
+            BluetoothMonitorHelper.sendServiceAction(
+              appContext,
+              BluetoothGuardService.ACTION_REFRESH_STATE,
+            )
           }
         }
         repository.cacheDeviceAliases(updatedPaired.associate { it.address to it.name })

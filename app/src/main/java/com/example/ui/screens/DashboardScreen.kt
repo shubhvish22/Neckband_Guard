@@ -374,10 +374,22 @@ fun DashboardScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
+            val screenIdleCounting =
+              uiState.isScreenUnlockedOn &&
+                uiState.idleWatchdog != null &&
+                !uiState.idleWatchdog.isMoving &&
+                !uiState.idleWatchdog.isPausedByAudioOrCall &&
+                uiState.idleWatchdog.idleSeconds >= 3
+            val screenLabel =
+              when {
+                !uiState.isScreenUnlockedOn -> "Locked / Off"
+                screenIdleCounting -> "Screen Idle"
+                else -> "Screen In Use"
+              }
             TelemetryPill(
               icon = Icons.Filled.PhoneAndroid,
-              label = if (uiState.isScreenUnlockedOn) "Screen ON" else "Locked / Off",
-              active = !uiState.isScreenUnlockedOn,
+              label = screenLabel,
+              active = !uiState.isScreenUnlockedOn || uiState.isScreenUnlockedOn && !screenIdleCounting,
               modifier = Modifier.weight(1f),
             )
             TelemetryPill(

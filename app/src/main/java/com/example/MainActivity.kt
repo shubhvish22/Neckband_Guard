@@ -3,6 +3,8 @@ package com.example
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -118,18 +120,45 @@ private sealed class GuardDestination(
 }
 
 class MainActivity : ComponentActivity() {
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var pendingTouchStopRunnable: Runnable? = null
+  private var suppressTouchStopUntilMillis: Long = 0L
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     setContent {
       BluetoothGuardTheme {
-        BluetoothGuardApp()
+        BluetoothGuardApp(
+          onCancelPendingTouchAutoStop = {
+            suppressTouchStopUntilMillis = System.currentTimeMillis() + 600L
+            cancelPendingTouchStop()
+          }
+        )
       }
     }
   }
 
+  override fun onUserInteraction() {
+    super.onUserInteraction()
+    if (!AlarmStateHolder.state.value.activeAlarm.isRinging) return
+    if (System.currentTimeMillis() < suppressTouchStopUntilMillis) return
+    cancelPendingTouchStop()
+    val runnable = Runnable {
+      if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
+        BluetoothMonitorHelper.sendServiceAction(
+          this,
+          BluetoothGuardService.ACTION_USER_USING_PHONE,
+        )
+      }
+    }
+    pendingTouchStopRunnable = runnable
+    mainHandler.postDelayed(runnable, 240L)
+  }
+
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
+    cancelPendingTouchStop()
     if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
       BluetoothMonitorHelper.sendServiceAction(
         this,
@@ -137,11 +166,24 @@ class MainActivity : ComponentActivity() {
       )
     }
   }
+
+  override fun onDestroy() {
+    cancelPendingTouchStop()
+    super.onDestroy()
+  }
+
+  private fun cancelPendingTouchStop() {
+    pendingTouchStopRunnable?.let { mainHandler.removeCallbacks(it) }
+    pendingTouchStopRunnable = null
+  }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BluetoothGuardApp(viewModel: BluetoothGuardViewModel = viewModel()) {
+fun BluetoothGuardApp(
+  viewModel: BluetoothGuardViewModel = viewModel(),
+  onCancelPendingTouchAutoStop: () -> Unit = {},
+) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
@@ -276,8 +318,14 @@ fun BluetoothGuardApp(viewModel: BluetoothGuardViewModel = viewModel()) {
             if (uiState.activeAlarm.isRinging) {
               ActiveAlarmBanner(
                 activeAlarm = uiState.activeAlarm,
-                onStopAlarm = viewModel::stopActiveAlarm,
-                onSnoozeAlarm = viewModel::snoozeActiveAlarm,
+                onStopAlarm = {
+                  onCancelPendingTouchAutoStop()
+                  viewModel.stopActiveAlarm()
+                },
+                onSnoozeAlarm = {
+                  onCancelPendingTouchAutoStop()
+                  viewModel.snoozeActiveAlarm()
+                },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
               )
             }

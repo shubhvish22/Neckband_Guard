@@ -47,6 +47,8 @@ import com.example.guard.SuppressionReason
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -503,15 +505,102 @@ class BluetoothGuardService : Service() {
 
     val watchdogJob =
       serviceScope.launch {
+        val watchdogMotionListener: SensorEventListener?
+        val lastUserMotionMillis = AtomicLong(System.currentTimeMillis())
+        val gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val linearSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        val accelFallback =
+          if (gyroSensor == null && linearSensor == null) {
+            sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+          } else {
+            null
+          }
+        val gravity = FloatArray(3)
+        var gravityInitialized = false
+
+        watchdogMotionListener =
+          if (gyroSensor != null || linearSensor != null || accelFallback != null) {
+            object : SensorEventListener {
+              override fun onSensorChanged(event: SensorEvent) {
+                when (event.sensor.type) {
+                  Sensor.TYPE_GYROSCOPE -> {
+                    val x = event.values.getOrElse(0) { 0f }
+                    val y = event.values.getOrElse(1) { 0f }
+                    val z = event.values.getOrElse(2) { 0f }
+                    val mag = kotlin.math.sqrt(x * x + y * y + z * z)
+                    if (mag > 0.045f) {
+                      lastUserMotionMillis.set(System.currentTimeMillis())
+                    }
+                  }
+                  Sensor.TYPE_LINEAR_ACCELERATION -> {
+                    val x = event.values.getOrElse(0) { 0f }
+                    val y = event.values.getOrElse(1) { 0f }
+                    val z = event.values.getOrElse(2) { 0f }
+                    val mag = kotlin.math.sqrt(x * x + y * y + z * z)
+                    if (mag > 0.22f) {
+                      lastUserMotionMillis.set(System.currentTimeMillis())
+                    }
+                  }
+                  Sensor.TYPE_ACCELEROMETER -> {
+                    val x = event.values.getOrElse(0) { 0f }
+                    val y = event.values.getOrElse(1) { 0f }
+                    val z = event.values.getOrElse(2) { 0f }
+                    if (!gravityInitialized) {
+                      gravity[0] = x
+                      gravity[1] = y
+                      gravity[2] = z
+                      gravityInitialized = true
+                    } else {
+                      val alpha = 0.8f
+                      gravity[0] = alpha * gravity[0] + (1f - alpha) * x
+                      gravity[1] = alpha * gravity[1] + (1f - alpha) * y
+                      gravity[2] = alpha * gravity[2] + (1f - alpha) * z
+                      val lx = x - gravity[0]
+                      val ly = y - gravity[1]
+                      val lz = z - gravity[2]
+                      val mag = kotlin.math.sqrt(lx * lx + ly * ly + lz * lz)
+                      if (mag > 0.30f) {
+                        lastUserMotionMillis.set(System.currentTimeMillis())
+                      }
+                    }
+                  }
+                }
+              }
+
+              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+          } else {
+            null
+          }
+
+        if (watchdogMotionListener != null) {
+          gyroSensor?.let {
+            runCatching {
+              sensorManager.registerListener(watchdogMotionListener, it, SensorManager.SENSOR_DELAY_UI)
+            }
+          }
+          linearSensor?.let {
+            runCatching {
+              sensorManager.registerListener(watchdogMotionListener, it, SensorManager.SENSOR_DELAY_UI)
+            }
+          }
+          accelFallback?.let {
+            runCatching {
+              sensorManager.registerListener(watchdogMotionListener, it, SensorManager.SENSOR_DELAY_UI)
+            }
+          }
+        }
+
         try {
           var idleSeconds = 0
-          val stepSeconds = 2
+          val stepSeconds = 1
           AlarmStateHolder.setIdleWatchdog(
             IdleWatchdogState(
               deviceName = deviceName,
               deviceAddress = address,
               idleSeconds = 0,
               targetSeconds = currentSettings.idleScreenTimeoutSeconds,
+              isMoving = true,
             )
           )
 
@@ -577,7 +666,8 @@ class BluetoothGuardService : Service() {
               break
             }
 
-            if (samplePhoneMoving()) {
+            val recentlyUsed = (System.currentTimeMillis() - lastUserMotionMillis.get()) < 2500L
+            if (recentlyUsed) {
               idleSeconds = 0
               AlarmStateHolder.setIdleWatchdog(
                 IdleWatchdogState(
@@ -630,6 +720,9 @@ class BluetoothGuardService : Service() {
             }
           }
         } finally {
+          if (watchdogMotionListener != null) {
+            runCatching { sensorManager.unregisterListener(watchdogMotionListener) }
+          }
           idleWatchdogJobs.remove(address)
           if (AlarmStateHolder.state.value.idleWatchdog?.deviceAddress == address) {
             AlarmStateHolder.setIdleWatchdog(null)
@@ -870,56 +963,103 @@ class BluetoothGuardService : Service() {
     activeAlarmWatcherJob?.cancel()
     activeAlarmWatcherJob =
       serviceScope.launch {
-        var baselineGravity = if (triggeredBySleepIdle) sampleAveragedGravity() else null
-        while (AlarmStateHolder.state.value.activeAlarm.isRinging) {
-          delay(750L)
-          if (!AlarmStateHolder.state.value.activeAlarm.isRinging) break
-          if (currentSettings.alertWhenUnlocked) continue
+        val lastGyroActiveMillis = AtomicLong(0L)
+        val gyroHits = AtomicInteger(0)
+        val gyroSensor =
+          if (triggeredBySleepIdle) sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) else null
+        val gyroListener =
+          if (gyroSensor != null) {
+            object : SensorEventListener {
+              override fun onSensorChanged(event: SensorEvent) {
+                val x = event.values.getOrElse(0) { 0f }
+                val y = event.values.getOrElse(1) { 0f }
+                val z = event.values.getOrElse(2) { 0f }
+                val mag = kotlin.math.sqrt(x * x + y * y + z * z)
+                val now = System.currentTimeMillis()
+                if (mag > 0.22f) {
+                  val prev = lastGyroActiveMillis.getAndSet(now)
+                  if (now - prev < 1200L) {
+                    gyroHits.incrementAndGet()
+                  } else {
+                    gyroHits.set(1)
+                  }
+                }
+              }
 
-          val isInteractive = powerManager.isInteractive
-          val isLocked = keyguardManager.isDeviceLocked
-          val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
-          val isDisplayOn = display == null || display.state == Display.STATE_ON
-          val isUncoveredCheckNeeded =
-            isInteractive && !isLocked && isDisplayOn && currentSettings.pocketDetectionEnabled
-          val isPocketCovered = if (isUncoveredCheckNeeded) samplePocketCovered() else false
+              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+          } else {
+            null
+          }
 
-          val phonePickedUpOrTilted =
-            if (triggeredBySleepIdle && isInteractive && !isLocked && isDisplayOn && !isPocketCovered) {
-              val currentGravity = sampleAveragedGravity()
-              if (baselineGravity == null) {
-                baselineGravity = currentGravity
-                false
-              } else if (currentGravity != null) {
-                val base = baselineGravity!!
-                val dot =
-                  (base.x * currentGravity.x + base.y * currentGravity.y + base.z * currentGravity.z)
-                    .coerceIn(-1f, 1f)
-                dot < 0.927f // > ~22 degrees tilt / pickup from resting position
+        if (gyroListener != null && gyroSensor != null) {
+          runCatching {
+            sensorManager.registerListener(gyroListener, gyroSensor, SensorManager.SENSOR_DELAY_UI)
+          }
+        }
+
+        try {
+          var baselineGravity = if (triggeredBySleepIdle) sampleAveragedGravity() else null
+          while (AlarmStateHolder.state.value.activeAlarm.isRinging) {
+            delay(500L)
+            if (!AlarmStateHolder.state.value.activeAlarm.isRinging) break
+            if (currentSettings.alertWhenUnlocked) continue
+
+            val isInteractive = powerManager.isInteractive
+            val isLocked = keyguardManager.isDeviceLocked
+            val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+            val isDisplayOn = display == null || display.state == Display.STATE_ON
+            val isUncoveredCheckNeeded =
+              isInteractive && !isLocked && isDisplayOn && currentSettings.pocketDetectionEnabled
+            val isPocketCovered = if (isUncoveredCheckNeeded) samplePocketCovered() else false
+
+            val phonePickedUpOrTilted =
+              if (triggeredBySleepIdle && isInteractive && !isLocked && isDisplayOn && !isPocketCovered) {
+                val recentGyroUse =
+                  gyroHits.get() >= 2 && (System.currentTimeMillis() - lastGyroActiveMillis.get()) < 1500L
+                if (recentGyroUse) {
+                  true
+                } else {
+                  val currentGravity = sampleAveragedGravity()
+                  if (baselineGravity == null) {
+                    baselineGravity = currentGravity
+                    false
+                  } else if (currentGravity != null) {
+                    val base = baselineGravity!!
+                    val dot =
+                      (base.x * currentGravity.x + base.y * currentGravity.y + base.z * currentGravity.z)
+                        .coerceIn(-1f, 1f)
+                    dot < 0.990f // > ~8 degrees tilt / pickup from resting position
+                  } else {
+                    false
+                  }
+                }
               } else {
                 false
               }
-            } else {
-              false
-            }
 
-          if (
-            GuardRuleEvaluator.shouldAutoStopActiveAlarm(
-              alertWhenUnlocked = currentSettings.alertWhenUnlocked,
-              callSuppressionEnabled = currentSettings.callSuppressionEnabled,
-              pocketDetectionEnabled = currentSettings.pocketDetectionEnabled,
-              triggeredBySleepIdle = triggeredBySleepIdle,
-              isInteractive = isInteractive,
-              isDeviceLocked = isLocked,
-              isDisplayOn = isDisplayOn,
-              isPocketCovered = isPocketCovered,
-              isMusicActive = audioManager.isMusicActive,
-              isCallActive = isCallAudioModeActive(),
-              phonePickedUpOrTilted = phonePickedUpOrTilted,
-            )
-          ) {
-            stopAlarmFromIntentionalUse(deviceName, deviceAddress)
-            break
+            if (
+              GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+                alertWhenUnlocked = currentSettings.alertWhenUnlocked,
+                callSuppressionEnabled = currentSettings.callSuppressionEnabled,
+                pocketDetectionEnabled = currentSettings.pocketDetectionEnabled,
+                triggeredBySleepIdle = triggeredBySleepIdle,
+                isInteractive = isInteractive,
+                isDeviceLocked = isLocked,
+                isDisplayOn = isDisplayOn,
+                isPocketCovered = isPocketCovered,
+                isMusicActive = audioManager.isMusicActive,
+                isCallActive = isCallAudioModeActive(),
+                phonePickedUpOrTilted = phonePickedUpOrTilted,
+              )
+            ) {
+              stopAlarmFromIntentionalUse(deviceName, deviceAddress)
+              break
+            }
+          }
+        } finally {
+          if (gyroListener != null) {
+            runCatching { sensorManager.unregisterListener(gyroListener) }
           }
         }
       }
@@ -1053,9 +1193,16 @@ class BluetoothGuardService : Service() {
   }
 
   private suspend fun samplePhoneMoving(): Boolean {
+    val gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     val linearSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-    val sensor = linearSensor ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return false
-    val threshold = if (linearSensor != null) 0.85f else 1.10f
+    val sensor =
+      gyroSensor ?: linearSensor ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return false
+    val threshold =
+      when {
+        gyroSensor != null -> 0.045f
+        linearSensor != null -> 0.22f
+        else -> 0.35f
+      }
 
     return withTimeoutOrNull(450L) {
       suspendCancellableCoroutine { cont ->
@@ -1071,7 +1218,10 @@ class BluetoothGuardService : Service() {
               val x = event.values.getOrElse(0) { 0f }
               val y = event.values.getOrElse(1) { 0f }
               val z = event.values.getOrElse(2) { 0f }
-              if (baseX == null) {
+              if (gyroSensor != null || linearSensor != null) {
+                val mag = kotlin.math.sqrt(x * x + y * y + z * z)
+                if (mag > threshold) movingHits++
+              } else if (baseX == null) {
                 baseX = x
                 baseY = y
                 baseZ = z
