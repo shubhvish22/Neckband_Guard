@@ -303,7 +303,7 @@ fun RulesScreen(
           Text("Alarm Sound & Vibration", style = MaterialTheme.typography.titleMedium)
           Text(
             text =
-              "Plays through your phone's Alarm sound channel, so it still rings loudly even when your phone is on Silent or Vibrate.",
+              "Plays through your phone's Alarm sound channel so it rings loudly even on Silent or Vibrate. Voice modes tell you what happened (locked, screen off, pocket, or unlocked with no audio) and remind you to turn off Bluetooth.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -315,7 +315,7 @@ fun RulesScreen(
             FilterChip(
               selected = settings.alarmToneMode == AlarmToneMode.DEFAULT_ALARM,
               onClick = { onSetAlarmToneMode(AlarmToneMode.DEFAULT_ALARM) },
-              label = { Text("Alarm Ringtone") },
+              label = { Text("Alarm Tone") },
               leadingIcon = {
                 Icon(
                   imageVector = Icons.Filled.NotificationsActive,
@@ -342,9 +342,21 @@ fun RulesScreen(
 
           Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
+            FilterChip(
+              selected = settings.alarmToneMode == AlarmToneMode.RING_AND_VOICE,
+              onClick = { onSetAlarmToneMode(AlarmToneMode.RING_AND_VOICE) },
+              label = { Text("Ring + Voice") },
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+              },
+              modifier = Modifier.weight(1f).minimumInteractiveComponentSize(),
+            )
             FilterChip(
               selected = settings.alarmToneMode == AlarmToneMode.CUSTOM_AUDIO,
               onClick = {
@@ -356,7 +368,7 @@ fun RulesScreen(
               },
               label = {
                 Text(
-                  text = settings.customAudioTitle ?: "Pick My Own Sound",
+                  text = settings.customAudioTitle ?: "My Sound",
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
@@ -370,12 +382,18 @@ fun RulesScreen(
               },
               modifier = Modifier.weight(1f).minimumInteractiveComponentSize(),
             )
+          }
 
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
             OutlinedButton(
               onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-              modifier = Modifier.height(48.dp).testTag("pick_audio_button"),
+              modifier = Modifier.weight(1f).height(48.dp).testTag("pick_audio_button"),
             ) {
-              Text(if (settings.customAudioUri == null) "Choose" else "Change")
+              Text(if (settings.customAudioUri == null) "Choose My Own Sound" else "Change Sound")
             }
 
             if (settings.customAudioUri != null) {

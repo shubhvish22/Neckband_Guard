@@ -10,6 +10,7 @@ enum class WatchMode {
 enum class AlarmToneMode {
   DEFAULT_ALARM,
   VOICE_ALERT,
+  RING_AND_VOICE,
   CUSTOM_AUDIO,
 }
 

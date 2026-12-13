@@ -166,7 +166,7 @@ fun DashboardScreen(
       val statusSubtitle =
         when {
           uiState.activeAlarm.isRinging ->
-            "${uiState.activeAlarm.deviceName} connected by mistake."
+            uiState.activeAlarm.triggerReason.shortSummary(uiState.activeAlarm.deviceName)
           status == GuardStatus.ARMED ->
             "Watching for accidental Bluetooth connections while your phone is locked, off, or idle."
           status == GuardStatus.SNOOZED -> null

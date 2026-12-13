@@ -21,6 +21,7 @@ import com.example.data.SettingsRepository
 import com.example.data.WatchMode
 import com.example.guard.ActiveAlarmState
 import com.example.guard.AlarmStateHolder
+import com.example.guard.AlarmTriggerReason
 import com.example.guard.IdleWatchdogState
 import com.example.guard.PendingGraceState
 import com.example.guard.SuppressionReason
@@ -342,6 +343,7 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
       previewPlayer.startAlarm(
         settings = uiState.value.settings,
         deviceName = "Neckband Headphones",
+        triggerReason = AlarmTriggerReason.UNLOCKED_IDLE_NO_AUDIO,
         isPreview = true,
         onPreviewFinished = { previewPlayingFlow.value = false },
       )

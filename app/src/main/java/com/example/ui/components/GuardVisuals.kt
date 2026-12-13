@@ -117,9 +117,9 @@ fun ActiveAlarmBanner(
             color = MaterialTheme.colorScheme.onErrorContainer,
           )
           Text(
-            text = "Connected at $formattedTime",
+            text = "${activeAlarm.triggerReason.shortSummary(activeAlarm.deviceName)} • $formattedTime",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f),
           )
         }
       }

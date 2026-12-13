@@ -44,6 +44,7 @@ import com.example.data.GuardStatus
 import com.example.data.SettingsRepository
 import com.example.guard.ActiveAlarmState
 import com.example.guard.AlarmStateHolder
+import com.example.guard.AlarmTriggerReason
 import com.example.guard.GuardEnvironmentState
 import com.example.guard.GuardRuleEvaluator
 import com.example.guard.IdleWatchdogState
@@ -655,18 +656,20 @@ class BluetoothGuardService : Service() {
     }
 
     val postNow = System.currentTimeMillis()
+    val postEnv = captureEnvironment(postNow, isScreenIdle = isScreenIdle)
     val postReason =
       GuardRuleEvaluator.evaluateConnection(
         deviceAddress = address,
         settings = currentSettings,
-        env = captureEnvironment(postNow, isScreenIdle = isScreenIdle),
+        env = postEnv,
         isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
         lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
         isStillConnected = AlarmStateHolder.state.value.connectedDevices.containsKey(address),
       )
 
     return if (postReason == SuppressionReason.NONE) {
-      triggerAlarm(deviceName, address, postNow, triggeredBySleepIdle = isScreenIdle)
+      val reason = determineAlarmTriggerReason(postEnv, isScreenIdle = isScreenIdle)
+      triggerAlarm(deviceName, address, postNow, triggerReason = reason)
       SuppressionReason.NONE
     } else {
       AlarmStateHolder.setLastSuppressionReason(
@@ -909,15 +912,18 @@ class BluetoothGuardService : Service() {
 
   private fun handleAudioOrCallStateChanged(configs: List<AudioPlaybackConfiguration>?) {
     if (!AlarmStateHolder.state.value.isServiceRunning) return
+    val active = AlarmStateHolder.state.value.activeAlarm
+    val selfTtsSpeaking = active.isRinging && alarmPlayer.isTtsSpeakingOrRecent()
     val audioActive =
-      if (configs != null) {
+      if (selfTtsSpeaking) {
+        false
+      } else if (configs != null) {
         hasNonAlarmPlaybackInConfigs(configs) || audioManager.isMusicActive
       } else {
         isAnyNonAlarmAudioPlaying()
       }
     val callActive = isCallAudioModeActive()
 
-    val active = AlarmStateHolder.state.value.activeAlarm
     if (
       active.isRinging &&
         !currentSettings.alertWhenUnlocked &&
@@ -1142,11 +1148,24 @@ class BluetoothGuardService : Service() {
     }
   }
 
+  private fun determineAlarmTriggerReason(
+    env: GuardEnvironmentState,
+    isScreenIdle: Boolean,
+  ): AlarmTriggerReason {
+    return when {
+      env.isPocketCovered -> AlarmTriggerReason.POCKET_OR_COVERED
+      !env.isDisplayOn || !env.isInteractive -> AlarmTriggerReason.SCREEN_OFF
+      env.isDeviceLocked -> AlarmTriggerReason.PHONE_LOCKED
+      isScreenIdle -> AlarmTriggerReason.UNLOCKED_IDLE_NO_AUDIO
+      else -> AlarmTriggerReason.CONNECTED_WHILE_UNLOCKED
+    }
+  }
+
   private fun triggerAlarm(
     deviceName: String,
     deviceAddress: String,
     nowMillis: Long,
-    triggeredBySleepIdle: Boolean = false,
+    triggerReason: AlarmTriggerReason = AlarmTriggerReason.PHONE_LOCKED,
   ) {
     lastAlarmTriggeredByAddress[deviceAddress] = nowMillis
     AlarmStateHolder.setLastSuppressionReason(SuppressionReason.NONE)
@@ -1156,6 +1175,7 @@ class BluetoothGuardService : Service() {
         deviceName = deviceName,
         deviceAddress = deviceAddress,
         triggeredAtMillis = nowMillis,
+        triggerReason = triggerReason,
       )
     )
     serviceScope.launch {
@@ -1165,17 +1185,25 @@ class BluetoothGuardService : Service() {
     // Only hold a short timeout-bounded WakeLock while an active alarm is firing.
     acquireWakeLockSafely(ALARM_WAKELOCK_TIMEOUT_MILLIS)
     try {
-      alarmPlayer.startAlarm(currentSettings, deviceName)
+      alarmPlayer.startAlarm(
+        settings = currentSettings,
+        deviceName = deviceName,
+        triggerReason = triggerReason,
+      )
       if (BluetoothMonitorHelper.hasPostNotificationsPermission(this)) {
         runCatching {
           notificationManager.notify(
             ALARM_NOTIFICATION_ID,
-            buildAlarmNotification(deviceName, nowMillis),
+            buildAlarmNotification(deviceName, nowMillis, triggerReason),
           )
         }
       }
       if (!currentSettings.alertWhenUnlocked) {
-        startActiveAlarmUsageWatcher(deviceName, deviceAddress, triggeredBySleepIdle)
+        startActiveAlarmUsageWatcher(
+          deviceName = deviceName,
+          deviceAddress = deviceAddress,
+          triggeredBySleepIdle = (triggerReason == AlarmTriggerReason.UNLOCKED_IDLE_NO_AUDIO),
+        )
       } else {
         scheduleWakeLockAutoRelease(ALARM_WAKELOCK_TIMEOUT_MILLIS)
       }
@@ -1233,6 +1261,9 @@ class BluetoothGuardService : Service() {
               !isPocketCovered &&
                 touchTracker.hasRecentIntentionalUse(System.currentTimeMillis(), windowMillis = 2500L)
 
+            val musicActive =
+              if (alarmPlayer.isTtsSpeakingOrRecent()) false else isAnyNonAlarmAudioPlaying()
+
             if (
               GuardRuleEvaluator.shouldAutoStopActiveAlarm(
                 alertWhenUnlocked = currentSettings.alertWhenUnlocked,
@@ -1243,7 +1274,7 @@ class BluetoothGuardService : Service() {
                 isDeviceLocked = isLocked,
                 isDisplayOn = isDisplayOn,
                 isPocketCovered = isPocketCovered,
-                isMusicActive = isAnyNonAlarmAudioPlaying(),
+                isMusicActive = musicActive,
                 isCallActive = isCallAudioModeActive(),
                 hasIntentionalScreenInteraction = hasIntentionalTouch,
               )
@@ -1422,12 +1453,9 @@ class BluetoothGuardService : Service() {
       usage == AudioAttributes.USAGE_MEDIA ||
         usage == AudioAttributes.USAGE_GAME ||
         usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE ||
-        usage == AudioAttributes.USAGE_ASSISTANT ||
-        usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
         (usage == AudioAttributes.USAGE_UNKNOWN &&
           (content == AudioAttributes.CONTENT_TYPE_MOVIE ||
-            content == AudioAttributes.CONTENT_TYPE_MUSIC ||
-            content == AudioAttributes.CONTENT_TYPE_SPEECH))
+            content == AudioAttributes.CONTENT_TYPE_MUSIC))
     }
   }
 
@@ -1618,7 +1646,11 @@ class BluetoothGuardService : Service() {
       .build()
   }
 
-  private fun buildAlarmNotification(deviceName: String, timestampMillis: Long): Notification {
+  private fun buildAlarmNotification(
+    deviceName: String,
+    timestampMillis: Long,
+    triggerReason: AlarmTriggerReason = AlarmTriggerReason.PHONE_LOCKED,
+  ): Notification {
     val openIntent =
       PendingIntent.getActivity(
         this,
@@ -1646,16 +1678,15 @@ class BluetoothGuardService : Service() {
       )
 
     val timeLabel = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(timestampMillis))
+    val summary = triggerReason.shortSummary(deviceName)
 
     return NotificationCompat.Builder(this, ALARM_CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_tile_shield)
-      .setContentTitle("Bluetooth Connected by Mistake!")
-      .setContentText("$deviceName connected at $timeLabel while you were not using your phone.")
+      .setContentTitle("Bluetooth Alert • $deviceName")
+      .setContentText(summary)
       .setStyle(
         NotificationCompat.BigTextStyle()
-          .bigText(
-            "$deviceName connected at $timeLabel. Tap Stop Alarm or Snooze to turn off the sound."
-          )
+          .bigText("$summary ($timeLabel). Tap Stop Alarm or Snooze to silence.")
       )
       .setPriority(NotificationCompat.PRIORITY_MAX)
       .setCategory(NotificationCompat.CATEGORY_ALARM)

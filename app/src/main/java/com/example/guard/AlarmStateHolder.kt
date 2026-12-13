@@ -6,12 +6,49 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+enum class AlarmTriggerReason {
+  SCREEN_OFF,
+  PHONE_LOCKED,
+  POCKET_OR_COVERED,
+  UNLOCKED_IDLE_NO_AUDIO,
+  CONNECTED_WHILE_UNLOCKED;
+
+  fun spokenMessage(deviceName: String, isPreview: Boolean = false): String {
+    val cleanDevice = deviceName.ifBlank { "Bluetooth device" }.take(64)
+    val prefix = if (isPreview) "Test alert!" else "Bluetooth Guard alert!"
+    return when (this) {
+      SCREEN_OFF ->
+        "$prefix Your screen is off, no audio is playing, and $cleanDevice connected. Please turn off Bluetooth."
+      PHONE_LOCKED ->
+        "$prefix Your phone is locked, no audio is playing, and $cleanDevice connected. Please turn off Bluetooth."
+      POCKET_OR_COVERED ->
+        "$prefix Your phone is in your pocket or covered, and $cleanDevice connected. Check your earbuds and turn off Bluetooth."
+      UNLOCKED_IDLE_NO_AUDIO ->
+        "$prefix Your phone is unlocked, no audio is playing, and $cleanDevice is still connected. Please turn off Bluetooth."
+      CONNECTED_WHILE_UNLOCKED ->
+        "$prefix Your phone is unlocked, no audio is playing, and $cleanDevice just connected. Please turn off Bluetooth if this was by mistake."
+    }
+  }
+
+  fun shortSummary(deviceName: String): String {
+    val cleanDevice = deviceName.ifBlank { "Bluetooth headphones" }.take(64)
+    return when (this) {
+      SCREEN_OFF -> "Screen is off & no audio playing — turn off Bluetooth ($cleanDevice)."
+      PHONE_LOCKED -> "Phone is locked & no audio playing — turn off Bluetooth ($cleanDevice)."
+      POCKET_OR_COVERED -> "Phone in pocket or covered — check earbuds & turn off Bluetooth ($cleanDevice)."
+      UNLOCKED_IDLE_NO_AUDIO -> "Phone unlocked, no audio & no touch — turn off Bluetooth ($cleanDevice)."
+      CONNECTED_WHILE_UNLOCKED -> "Phone unlocked & no audio playing — turn off Bluetooth ($cleanDevice)."
+    }
+  }
+}
+
 @Immutable
 data class ActiveAlarmState(
   val isRinging: Boolean = false,
   val deviceName: String = "",
   val deviceAddress: String = "",
   val triggeredAtMillis: Long = 0L,
+  val triggerReason: AlarmTriggerReason = AlarmTriggerReason.PHONE_LOCKED,
 )
 
 @Immutable
