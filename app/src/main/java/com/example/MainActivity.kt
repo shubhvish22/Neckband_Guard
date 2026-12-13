@@ -1,0 +1,308 @@
+package com.example
+
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.BluetoothGuardViewModel
+import com.example.ui.screens.AboutScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DevicesScreen
+import com.example.ui.screens.RulesScreen
+import com.example.ui.theme.BluetoothGuardTheme
+
+private sealed class GuardDestination(
+  val route: String,
+  val label: String,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val testTag: String,
+) {
+  data object Dashboard :
+    GuardDestination(
+      route = "dashboard",
+      label = "Guard",
+      selectedIcon = Icons.Filled.Shield,
+      unselectedIcon = Icons.Outlined.Shield,
+      testTag = "nav_dashboard",
+    )
+
+  data object Devices :
+    GuardDestination(
+      route = "devices",
+      label = "Devices",
+      selectedIcon = Icons.Filled.Headphones,
+      unselectedIcon = Icons.Outlined.Headphones,
+      testTag = "nav_devices",
+    )
+
+  data object Rules :
+    GuardDestination(
+      route = "rules",
+      label = "Rules",
+      selectedIcon = Icons.Filled.Tune,
+      unselectedIcon = Icons.Outlined.Tune,
+      testTag = "nav_rules",
+    )
+
+  data object About :
+    GuardDestination(
+      route = "about",
+      label = "About",
+      selectedIcon = Icons.Filled.Info,
+      unselectedIcon = Icons.Outlined.Info,
+      testTag = "nav_about",
+    )
+}
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    setContent {
+      BluetoothGuardTheme {
+        BluetoothGuardApp()
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BluetoothGuardApp(viewModel: BluetoothGuardViewModel = viewModel()) {
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val navController = rememberNavController()
+  val backStackEntry by navController.currentBackStackEntryAsState()
+  val currentDestination = backStackEntry?.destination
+
+  val destinations = listOf(
+    GuardDestination.Dashboard,
+    GuardDestination.Devices,
+    GuardDestination.Rules,
+    GuardDestination.About,
+  )
+
+  val permissionsToRequest = buildList {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      add(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
+
+  val permissionLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+      viewModel.refreshEnvironment()
+    }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshEnvironment()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val requestRuntimePermissions: () -> Unit = {
+    if (permissionsToRequest.isNotEmpty()) {
+      permissionLauncher.launch(permissionsToRequest.toTypedArray())
+    } else {
+      viewModel.refreshEnvironment()
+    }
+  }
+
+  val navigateTo: (String) -> Unit = { route ->
+    navController.navigate(route) {
+      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+      launchSingleTop = true
+      restoreState = true
+    }
+  }
+
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val useNavigationRail = maxWidth >= 600.dp
+
+    Scaffold(
+      modifier = Modifier.fillMaxSize(),
+      contentWindowInsets = WindowInsets.safeDrawing,
+      containerColor = MaterialTheme.colorScheme.background,
+      topBar = {
+        CenterAlignedTopAppBar(
+          title = {
+            Text(
+              text = stringResource(R.string.app_name),
+              style = MaterialTheme.typography.titleLarge,
+            )
+          },
+          colors =
+            TopAppBarDefaults.centerAlignedTopAppBarColors(
+              containerColor = MaterialTheme.colorScheme.background,
+              titleContentColor = MaterialTheme.colorScheme.onBackground,
+            ),
+        )
+      },
+      bottomBar = {
+        if (!useNavigationRail) {
+          NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+            destinations.forEach { dest ->
+              val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+              NavigationBarItem(
+                selected = selected,
+                onClick = { navigateTo(dest.route) },
+                icon = {
+                  Icon(
+                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                    contentDescription = dest.label,
+                  )
+                },
+                label = { Text(dest.label) },
+                modifier = Modifier.testTag(dest.testTag),
+              )
+            }
+          }
+        }
+      },
+    ) { innerPadding ->
+      Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+        if (useNavigationRail) {
+          NavigationRail(
+            modifier = Modifier.fillMaxHeight(),
+            containerColor = MaterialTheme.colorScheme.surface,
+          ) {
+            destinations.forEach { dest ->
+              val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+              NavigationRailItem(
+                selected = selected,
+                onClick = { navigateTo(dest.route) },
+                icon = {
+                  Icon(
+                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                    contentDescription = dest.label,
+                  )
+                },
+                label = { Text(dest.label) },
+                modifier = Modifier.testTag(dest.testTag),
+              )
+            }
+          }
+        }
+
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+          NavHost(
+            navController = navController,
+            startDestination = GuardDestination.Dashboard.route,
+            modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+          ) {
+            composable(GuardDestination.Dashboard.route) {
+              DashboardScreen(
+                uiState = uiState,
+                onToggleGuard = { arm ->
+                  if (arm && !uiState.systemHealth.hasBluetoothConnect || arm && !uiState.systemHealth.hasPostNotifications) {
+                    requestRuntimePermissions()
+                  } else {
+                    viewModel.toggleGuard(arm)
+                  }
+                },
+                onStartSnooze = viewModel::startSnooze,
+                onUpdateSnoozeDuration = viewModel::setDefaultSnoozeDuration,
+                onResumeSnooze = viewModel::resumeFromSnooze,
+                onStopAlarm = viewModel::stopActiveAlarm,
+                onSnoozeAlarm = viewModel::snoozeActiveAlarm,
+                onNavigateToDevices = { navigateTo(GuardDestination.Devices.route) },
+                onRequestMissingPermissions = requestRuntimePermissions,
+                onDismissBanner = viewModel::clearBannerMessage,
+              )
+            }
+            composable(GuardDestination.Devices.route) {
+              DevicesScreen(
+                uiState = uiState,
+                onSetWatchMode = viewModel::setWatchMode,
+                onMarkWatched = viewModel::markDeviceWatched,
+                onMarkIgnored = viewModel::markDeviceIgnored,
+                onMarkNeutral = viewModel::markDeviceNeutral,
+                onRefreshDevices = viewModel::refreshEnvironment,
+                onRequestBluetoothPermission = requestRuntimePermissions,
+              )
+            }
+            composable(GuardDestination.Rules.route) {
+              RulesScreen(
+                uiState = uiState,
+                onSetAlertWhenUnlocked = viewModel::setAlertWhenUnlocked,
+                onSetGraceDelay = viewModel::setGraceDelaySeconds,
+                onSetDedupCooldown = viewModel::setDedupCooldownSeconds,
+                onSetCallSuppression = viewModel::setCallSuppressionEnabled,
+                onSetQuietHours = viewModel::setQuietHours,
+                onSetAlarmToneMode = viewModel::setAlarmToneMode,
+                onPickCustomAudio = viewModel::onCustomAudioPicked,
+                onClearCustomAudio = viewModel::clearCustomAudio,
+                onSetVolumeOverride = viewModel::setVolumeOverride,
+                onSetVibrationEnabled = viewModel::setVibrationEnabled,
+                onToggleAlarmPreview = viewModel::toggleAlarmPreview,
+              )
+            }
+            composable(GuardDestination.About.route) { AboutScreen() }
+          }
+        }
+      }
+    }
+  }
+}

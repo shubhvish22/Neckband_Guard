@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bluetooth Guard</string>
+    <string name="tile_label">BT Guard</string>
+    <string name="notification_channel_guard_name">Guard Monitoring</string>
+    <string name="notification_channel_guard_desc">Keeps Bluetooth Guard active to detect accidental connections.</string>
+    <string name="notification_channel_alarm_name">Accidental Connection Alarm</string>
+    <string name="notification_channel_alarm_desc">High-priority alert when a watched Bluetooth device connects unexpectedly.</string>
+    <string name="action_stop_alarm">Stop Alarm</string>
+    <string name="action_snooze">Snooze</string>
+    <string name="action_disarm">Disarm</string>
+    <string name="action_arm">Arm Guard</string>
+    <string name="nav_dashboard">Guard</string>
+    <string name="nav_devices">Devices</string>
+    <string name="nav_rules">Rules</string>
+    <string name="nav_about">About</string>
+    <string name="creator_name">Shubh Vishwakarma</string>
+    <string name="voice_alert_message">Attention! Your Bluetooth device just connected while your phone was locked.</string>
+</resources>

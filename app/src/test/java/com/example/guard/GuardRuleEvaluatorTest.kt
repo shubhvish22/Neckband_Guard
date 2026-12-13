@@ -1,0 +1,187 @@
+package com.example.guard
+
+import com.example.data.AppSettings
+import com.example.data.WatchMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GuardRuleEvaluatorTest {
+
+  private val neckbandMac = "AA:BB:CC:DD:EE:01"
+  private val carAudioMac = "AA:BB:CC:DD:EE:02"
+
+  private fun armedSettings(
+    watchMode: WatchMode = WatchMode.SPECIFIC_DEVICES,
+    watched: Set<String> = setOf(neckbandMac),
+    ignored: Set<String> = setOf(carAudioMac),
+    snoozeUntilMillis: Long = 0L,
+    alertWhenUnlocked: Boolean = false,
+    callSuppressionEnabled: Boolean = true,
+    quietHoursEnabled: Boolean = false,
+    quietStart: Int = 23 * 60,
+    quietEnd: Int = 7 * 60,
+    dedupSeconds: Int = 5,
+  ) =
+    AppSettings(
+      isGuardArmed = true,
+      snoozeUntilMillis = snoozeUntilMillis,
+      watchMode = watchMode,
+      watchedAddresses = watched,
+      ignoredAddresses = ignored,
+      alertWhenUnlocked = alertWhenUnlocked,
+      callSuppressionEnabled = callSuppressionEnabled,
+      quietHoursEnabled = quietHoursEnabled,
+      quietHoursStartMinutes = quietStart,
+      quietHoursEndMinutes = quietEnd,
+      dedupCooldownSeconds = dedupSeconds,
+    )
+
+  private fun baseEnv(
+    isInteractive: Boolean = false,
+    isDeviceLocked: Boolean = true,
+    isCallActive: Boolean = false,
+    isBluetoothEnabled: Boolean = true,
+    hasRequiredPermissions: Boolean = true,
+    nowMillis: Long = 1_000_000L,
+    localMinutesOfDay: Int = 14 * 60,
+  ) =
+    GuardEnvironmentState(
+      isInteractive = isInteractive,
+      isDeviceLocked = isDeviceLocked,
+      isCallActive = isCallActive,
+      isBluetoothEnabled = isBluetoothEnabled,
+      hasRequiredPermissions = hasRequiredPermissions,
+      nowMillis = nowMillis,
+      localMinutesOfDay = localMinutesOfDay,
+    )
+
+  @Test
+  fun `fires when all 8 alarm ON conditions hold`() {
+    val reason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(),
+        env = baseEnv(),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+        isStillConnected = true,
+      )
+    assertEquals(SuppressionReason.NONE, reason)
+  }
+
+  @Test
+  fun `suppresses when phone is unlocked and actively in use`() {
+    val reason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(alertWhenUnlocked = false),
+        env = baseEnv(isInteractive = true, isDeviceLocked = false),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+      )
+    assertEquals(SuppressionReason.PHONE_IN_ACTIVE_USE, reason)
+  }
+
+  @Test
+  fun `fires when phone is unlocked if alertWhenUnlocked is enabled`() {
+    val reason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(alertWhenUnlocked = true),
+        env = baseEnv(isInteractive = true, isDeviceLocked = false),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+      )
+    assertEquals(SuppressionReason.NONE, reason)
+  }
+
+  @Test
+  fun `suppresses when guard is disarmed or snoozed`() {
+    val disarmed = armedSettings().copy(isGuardArmed = false)
+    assertEquals(
+      SuppressionReason.GUARD_DISARMED,
+      GuardRuleEvaluator.evaluateConnection(
+        neckbandMac,
+        disarmed,
+        baseEnv(nowMillis = 1_000_000L),
+        false,
+        null,
+      ),
+    )
+
+    val snoozed = armedSettings(snoozeUntilMillis = 1_500_000L)
+    assertEquals(
+      SuppressionReason.GUARD_SNOOZED,
+      GuardRuleEvaluator.evaluateConnection(
+        neckbandMac,
+        snoozed,
+        baseEnv(nowMillis = 1_000_000L),
+        false,
+        null,
+      ),
+    )
+  }
+
+  @Test
+  fun `respects specific vs all paired and trusted ignore list`() {
+    val specific = armedSettings(watchMode = WatchMode.SPECIFIC_DEVICES)
+    assertTrue(GuardRuleEvaluator.isDeviceWatched(neckbandMac, specific))
+    assertFalse(GuardRuleEvaluator.isDeviceWatched(carAudioMac, specific))
+    assertFalse(GuardRuleEvaluator.isDeviceWatched("11:22:33:44:55:66", specific))
+
+    val allPaired = armedSettings(watchMode = WatchMode.ALL_PAIRED)
+    assertTrue(GuardRuleEvaluator.isDeviceWatched("11:22:33:44:55:66", allPaired))
+    assertFalse(GuardRuleEvaluator.isDeviceWatched(carAudioMac, allPaired))
+  }
+
+  @Test
+  fun `suppresses during active call when call suppression enabled`() {
+    val reason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(callSuppressionEnabled = true),
+        env = baseEnv(isCallActive = true),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+      )
+    assertEquals(SuppressionReason.CALL_IN_PROGRESS, reason)
+  }
+
+  @Test
+  fun `handles overnight and daytime quiet hours accurately`() {
+    val overnight = armedSettings(quietHoursEnabled = true, quietStart = 23 * 60, quietEnd = 7 * 60)
+    assertTrue(GuardRuleEvaluator.isWithinQuietHours(23 * 60 + 30, overnight))
+    assertTrue(GuardRuleEvaluator.isWithinQuietHours(2 * 60, overnight))
+    assertFalse(GuardRuleEvaluator.isWithinQuietHours(14 * 60, overnight))
+
+    val daytime = armedSettings(quietHoursEnabled = true, quietStart = 9 * 60, quietEnd = 17 * 60)
+    assertTrue(GuardRuleEvaluator.isWithinQuietHours(12 * 60, daytime))
+    assertFalse(GuardRuleEvaluator.isWithinQuietHours(18 * 60, daytime))
+  }
+
+  @Test
+  fun `suppresses duplicate profile callback within cooldown or disconnected before grace`() {
+    val cooldownReason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(dedupSeconds = 5),
+        env = baseEnv(nowMillis = 10_000L),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = 7_500L,
+      )
+    assertEquals(SuppressionReason.WITHIN_DEDUP_COOLDOWN, cooldownReason)
+
+    val disconnectedReason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(),
+        env = baseEnv(),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+        isStillConnected = false,
+      )
+    assertEquals(SuppressionReason.DISCONNECTED_BEFORE_GRACE, disconnectedReason)
+  }
+}

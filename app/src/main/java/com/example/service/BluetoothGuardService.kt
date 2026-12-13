@@ -1,0 +1,636 @@
+package com.example.service
+
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.bluetooth.BluetoothMonitorHelper
+import com.example.data.AppSettings
+import com.example.data.GuardStatus
+import com.example.data.SettingsRepository
+import com.example.guard.ActiveAlarmState
+import com.example.guard.AlarmStateHolder
+import com.example.guard.GuardEnvironmentState
+import com.example.guard.GuardRuleEvaluator
+import com.example.guard.PendingGraceState
+import com.example.guard.SuppressionReason
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+class BluetoothGuardService : Service() {
+
+  companion object {
+    const val ACTION_START_MONITORING = "com.example.action.START_MONITORING"
+    const val ACTION_STOP_ALARM = "com.example.action.STOP_ALARM"
+    const val ACTION_SNOOZE_ALARM = "com.example.action.SNOOZE_ALARM"
+    const val ACTION_DISARM_GUARD = "com.example.action.DISARM_GUARD"
+    const val ACTION_REFRESH_STATE = "com.example.action.REFRESH_STATE"
+
+    const val GUARD_CHANNEL_ID = "guard_monitoring_channel"
+    const val ALARM_CHANNEL_ID = "accidental_connection_alarm_channel"
+    const val GUARD_NOTIFICATION_ID = 1001
+    const val ALARM_NOTIFICATION_ID = 1002
+  }
+
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+  private lateinit var settingsRepository: SettingsRepository
+  private lateinit var alarmPlayer: AlarmPlayer
+  private lateinit var notificationManager: NotificationManager
+  private lateinit var powerManager: PowerManager
+  private lateinit var keyguardManager: KeyguardManager
+  private lateinit var audioManager: AudioManager
+
+  private var currentSettings = AppSettings()
+  private var isReceiverRegistered = false
+  private var wakeLock: PowerManager.WakeLock? = null
+
+  private val pendingGraceJobs = ConcurrentHashMap<String, Job>()
+  private val lastProfileEventByAddress = ConcurrentHashMap<String, Long>()
+  private val lastAlarmTriggeredByAddress = ConcurrentHashMap<String, Long>()
+
+  private val bluetoothAndScreenReceiver =
+    object : BroadcastReceiver() {
+      @SuppressLint("MissingPermission")
+      override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+          BluetoothAdapter.ACTION_STATE_CHANGED -> {
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
+              handleBluetoothTurnedOff()
+            }
+          }
+          BluetoothDevice.ACTION_ACL_CONNECTED -> {
+            val device =
+              IntentCompat.getParcelableExtra(
+                intent,
+                BluetoothDevice.EXTRA_DEVICE,
+                BluetoothDevice::class.java,
+              )
+            if (device != null) {
+              handleDeviceConnected(device)
+            }
+          }
+          BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+            val device =
+              IntentCompat.getParcelableExtra(
+                intent,
+                BluetoothDevice.EXTRA_DEVICE,
+                BluetoothDevice::class.java,
+              )
+            if (device != null) {
+              handleDeviceDisconnected(device)
+            }
+          }
+          BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
+          BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
+            val state =
+              intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED)
+            val device =
+              IntentCompat.getParcelableExtra(
+                intent,
+                BluetoothDevice.EXTRA_DEVICE,
+                BluetoothDevice::class.java,
+              )
+            if (device != null) {
+              when (state) {
+                BluetoothProfile.STATE_CONNECTED -> handleDeviceConnected(device)
+                BluetoothProfile.STATE_DISCONNECTED -> handleDeviceDisconnected(device)
+              }
+            }
+          }
+          Intent.ACTION_USER_PRESENT -> {
+            handleDeviceUnlocked()
+          }
+        }
+      }
+    }
+
+  override fun onCreate() {
+    super.onCreate()
+    settingsRepository = SettingsRepository(applicationContext)
+    alarmPlayer = AlarmPlayer(applicationContext)
+    notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+    keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+    audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    createNotificationChannels()
+
+    serviceScope.launch {
+      settingsRepository.settingsFlow.distinctUntilChanged().collect { updated ->
+        currentSettings = updated
+        if (!updated.isGuardArmed) {
+          cancelAllPendingGrace()
+          stopActiveAlarm()
+          stopServiceCleanly()
+        } else {
+          if (updated.effectiveStatus() == GuardStatus.SNOOZED) {
+            cancelAllPendingGrace()
+            stopActiveAlarm()
+          }
+          updateGuardNotification()
+        }
+        BluetoothGuardTileService.requestTileSync(applicationContext)
+      }
+    }
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (!BluetoothMonitorHelper.hasBluetoothConnectPermission(this)) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
+
+    val fgType =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+      } else {
+        0
+      }
+
+    try {
+      ServiceCompat.startForeground(
+        this,
+        GUARD_NOTIFICATION_ID,
+        buildGuardNotification(currentSettings),
+        fgType,
+      )
+    } catch (_: SecurityException) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
+
+    AlarmStateHolder.setServiceRunning(true)
+    registerReceiversIfNeeded()
+
+    when (intent?.action) {
+      ACTION_STOP_ALARM -> stopActiveAlarm()
+      ACTION_SNOOZE_ALARM -> {
+        serviceScope.launch {
+          stopActiveAlarm()
+          cancelAllPendingGrace()
+          val latest = settingsRepository.getCurrentSettings()
+          settingsRepository.startSnooze(latest.snoozeDurationMinutes)
+        }
+      }
+      ACTION_DISARM_GUARD -> {
+        serviceScope.launch {
+          stopActiveAlarm()
+          cancelAllPendingGrace()
+          settingsRepository.setGuardArmed(false)
+          stopServiceCleanly()
+        }
+      }
+      ACTION_START_MONITORING,
+      ACTION_REFRESH_STATE,
+      null -> {
+        serviceScope.launch {
+          val latest = settingsRepository.getCurrentSettings()
+          currentSettings = latest
+          if (!latest.isGuardArmed || !BluetoothMonitorHelper.isBluetoothEnabled(this@BluetoothGuardService)) {
+            stopServiceCleanly()
+          } else {
+            updateGuardNotification()
+          }
+        }
+      }
+    }
+
+    return START_STICKY
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onDestroy() {
+    unregisterReceiversSafely()
+    cancelAllPendingGrace()
+    alarmPlayer.release()
+    releaseWakeLockSafely()
+    notificationManager.cancel(ALARM_NOTIFICATION_ID)
+    AlarmStateHolder.setServiceRunning(false)
+    serviceScope.cancel()
+    BluetoothGuardTileService.requestTileSync(applicationContext)
+    super.onDestroy()
+  }
+
+  private fun createNotificationChannels() {
+    val guardChannel =
+      NotificationChannel(
+        GUARD_CHANNEL_ID,
+        getString(R.string.notification_channel_guard_name),
+        NotificationManager.IMPORTANCE_LOW,
+      )
+        .apply {
+          description = getString(R.string.notification_channel_guard_desc)
+          setShowBadge(false)
+        }
+
+    val alarmChannel =
+      NotificationChannel(
+        ALARM_CHANNEL_ID,
+        getString(R.string.notification_channel_alarm_name),
+        NotificationManager.IMPORTANCE_HIGH,
+      )
+        .apply {
+          description = getString(R.string.notification_channel_alarm_desc)
+          enableVibration(true)
+          setSound(null, null)
+          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
+    notificationManager.createNotificationChannel(guardChannel)
+    notificationManager.createNotificationChannel(alarmChannel)
+  }
+
+  private fun registerReceiversIfNeeded() {
+    if (isReceiverRegistered) return
+    val filter =
+      IntentFilter().apply {
+        addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+        addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+        addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+        addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+        addAction(Intent.ACTION_USER_PRESENT)
+      }
+    ContextCompat.registerReceiver(
+      this,
+      bluetoothAndScreenReceiver,
+      filter,
+      ContextCompat.RECEIVER_EXPORTED,
+    )
+    isReceiverRegistered = true
+  }
+
+  private fun unregisterReceiversSafely() {
+    if (!isReceiverRegistered) return
+    runCatching { unregisterReceiver(bluetoothAndScreenReceiver) }
+    isReceiverRegistered = false
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun handleDeviceConnected(device: BluetoothDevice) {
+    val address = device.address?.uppercase() ?: return
+    val deviceName =
+      if (BluetoothMonitorHelper.hasBluetoothConnectPermission(this)) {
+        runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+      } else {
+        null
+      } ?: currentSettings.deviceAliases[address] ?: address
+
+    AlarmStateHolder.markDeviceConnected(address, deviceName)
+
+    val now = System.currentTimeMillis()
+    val cooldownMillis = currentSettings.dedupCooldownSeconds * 1000L
+    val prevEventAt = lastProfileEventByAddress[address]
+    if (
+      pendingGraceJobs.containsKey(address) ||
+        (prevEventAt != null && cooldownMillis > 0L && (now - prevEventAt) < cooldownMillis)
+    ) {
+      AlarmStateHolder.setLastSuppressionReason(SuppressionReason.WITHIN_DEDUP_COOLDOWN)
+      return
+    }
+    lastProfileEventByAddress[address] = now
+
+    val preCheck =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = address,
+        settings = currentSettings,
+        env = captureEnvironment(now),
+        isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
+        lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
+        isStillConnected = true,
+      )
+
+    if (preCheck != SuppressionReason.NONE) {
+      AlarmStateHolder.setLastSuppressionReason(preCheck)
+      return
+    }
+
+    val graceSeconds = currentSettings.graceDelaySeconds
+    acquireWakeLockSafely((graceSeconds + 45) * 1000L)
+
+    val job =
+      serviceScope.launch {
+        try {
+          if (graceSeconds > 0) {
+            for (remaining in graceSeconds downTo 1) {
+              AlarmStateHolder.setPendingGrace(
+                PendingGraceState(
+                  deviceName = deviceName,
+                  deviceAddress = address,
+                  remainingSeconds = remaining,
+                )
+              )
+              delay(1000L)
+              val midReason =
+                GuardRuleEvaluator.evaluateConnection(
+                  deviceAddress = address,
+                  settings = currentSettings,
+                  env = captureEnvironment(),
+                  isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
+                  lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
+                  isStillConnected = AlarmStateHolder.state.value.connectedDevices.containsKey(address),
+                )
+              if (midReason != SuppressionReason.NONE) {
+                AlarmStateHolder.setLastSuppressionReason(midReason)
+                AlarmStateHolder.setPendingGrace(null)
+                releaseWakeLockIfIdle()
+                return@launch
+              }
+            }
+          }
+
+          val postNow = System.currentTimeMillis()
+          val postReason =
+            GuardRuleEvaluator.evaluateConnection(
+              deviceAddress = address,
+              settings = currentSettings,
+              env = captureEnvironment(postNow),
+              isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
+              lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
+              isStillConnected = AlarmStateHolder.state.value.connectedDevices.containsKey(address),
+            )
+
+          if (postReason == SuppressionReason.NONE) {
+            triggerAlarm(deviceName, address, postNow)
+          } else {
+            AlarmStateHolder.setLastSuppressionReason(postReason)
+            AlarmStateHolder.setPendingGrace(null)
+            releaseWakeLockIfIdle()
+          }
+        } finally {
+          pendingGraceJobs.remove(address)
+          if (AlarmStateHolder.state.value.pendingGrace?.deviceAddress == address) {
+            AlarmStateHolder.setPendingGrace(null)
+          }
+        }
+      }
+
+    pendingGraceJobs[address] = job
+  }
+
+  private fun handleDeviceDisconnected(device: BluetoothDevice) {
+    val address = device.address?.uppercase() ?: return
+    AlarmStateHolder.markDeviceDisconnected(address)
+
+    pendingGraceJobs.remove(address)?.let { job ->
+      job.cancel()
+      AlarmStateHolder.setPendingGrace(null)
+      AlarmStateHolder.setLastSuppressionReason(SuppressionReason.DISCONNECTED_BEFORE_GRACE)
+      releaseWakeLockIfIdle()
+    }
+
+    val active = AlarmStateHolder.state.value.activeAlarm
+    if (active.isRinging && active.deviceAddress.equals(address, ignoreCase = true)) {
+      stopActiveAlarm()
+    }
+  }
+
+  private fun handleBluetoothTurnedOff() {
+    cancelAllPendingGrace()
+    stopActiveAlarm()
+    AlarmStateHolder.setLastSuppressionReason(SuppressionReason.BLUETOOTH_OFF)
+    stopServiceCleanly()
+  }
+
+  private fun handleDeviceUnlocked() {
+    if (currentSettings.alertWhenUnlocked) return
+    if (pendingGraceJobs.isNotEmpty()) {
+      cancelAllPendingGrace()
+      AlarmStateHolder.setLastSuppressionReason(SuppressionReason.PHONE_IN_ACTIVE_USE)
+    }
+    if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
+      stopActiveAlarm()
+    }
+  }
+
+  private fun triggerAlarm(deviceName: String, deviceAddress: String, nowMillis: Long) {
+    lastAlarmTriggeredByAddress[deviceAddress] = nowMillis
+    AlarmStateHolder.setLastSuppressionReason(SuppressionReason.NONE)
+    AlarmStateHolder.setActiveAlarm(
+      ActiveAlarmState(
+        isRinging = true,
+        deviceName = deviceName,
+        deviceAddress = deviceAddress,
+        triggeredAtMillis = nowMillis,
+      )
+    )
+    serviceScope.launch {
+      settingsRepository.recordAlarmEvent(deviceName, deviceAddress, nowMillis)
+    }
+
+    acquireWakeLockSafely(90_000L)
+    alarmPlayer.startAlarm(currentSettings, deviceName)
+    if (BluetoothMonitorHelper.hasPostNotificationsPermission(this)) {
+      notificationManager.notify(
+        ALARM_NOTIFICATION_ID,
+        buildAlarmNotification(deviceName, nowMillis),
+      )
+    }
+  }
+
+  private fun stopActiveAlarm() {
+    alarmPlayer.stop()
+    notificationManager.cancel(ALARM_NOTIFICATION_ID)
+    AlarmStateHolder.clearActiveAlarm()
+    releaseWakeLockIfIdle()
+  }
+
+  private fun cancelAllPendingGrace() {
+    pendingGraceJobs.values.forEach { it.cancel() }
+    pendingGraceJobs.clear()
+    AlarmStateHolder.setPendingGrace(null)
+  }
+
+  private fun captureEnvironment(nowMillis: Long = System.currentTimeMillis()): GuardEnvironmentState {
+    val audioMode = audioManager.mode
+    val isCall =
+      audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_IN_COMMUNICATION
+    return GuardEnvironmentState(
+      isInteractive = powerManager.isInteractive,
+      isDeviceLocked = keyguardManager.isDeviceLocked,
+      isCallActive = isCall,
+      isBluetoothEnabled = BluetoothMonitorHelper.isBluetoothEnabled(this),
+      hasRequiredPermissions = BluetoothMonitorHelper.hasAllGuardPermissions(this),
+      nowMillis = nowMillis,
+      localMinutesOfDay = GuardEnvironmentState.currentLocalMinutesOfDay(nowMillis),
+    )
+  }
+
+  private fun updateGuardNotification() {
+    if (!BluetoothMonitorHelper.hasPostNotificationsPermission(this)) return
+    notificationManager.notify(GUARD_NOTIFICATION_ID, buildGuardNotification(currentSettings))
+  }
+
+  private fun buildGuardNotification(settings: AppSettings): Notification {
+    val openIntent =
+      PendingIntent.getActivity(
+        this,
+        10,
+        Intent(this, MainActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val disarmIntent =
+      PendingIntent.getService(
+        this,
+        11,
+        Intent(this, BluetoothGuardService::class.java).apply { action = ACTION_DISARM_GUARD },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val snoozeIntent =
+      PendingIntent.getService(
+        this,
+        12,
+        Intent(this, BluetoothGuardService::class.java).apply { action = ACTION_SNOOZE_ALARM },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val status = settings.effectiveStatus()
+    val title =
+      when (status) {
+        GuardStatus.ARMED -> "Bluetooth Guard Active"
+        GuardStatus.SNOOZED -> "Bluetooth Guard Snoozed"
+        GuardStatus.DISARMED -> "Bluetooth Guard Disarmed"
+      }
+    val text =
+      when (status) {
+        GuardStatus.ARMED ->
+          "Watching ${if (settings.watchMode.name == "ALL_PAIRED") "all paired devices" else "${settings.watchedAddresses.size} device(s)"} (${settings.graceDelaySeconds}s grace)"
+        GuardStatus.SNOOZED -> {
+          val mins = (settings.remainingSnoozeMillis() / 60_000L).coerceAtLeast(1L)
+          "Paused for ~$mins min before resuming watch"
+        }
+        GuardStatus.DISARMED -> "Monitoring paused"
+      }
+
+    return NotificationCompat.Builder(this, GUARD_CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_tile_shield)
+      .setContentTitle(title)
+      .setContentText(text)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setContentIntent(openIntent)
+      .addAction(0, getString(R.string.action_snooze), snoozeIntent)
+      .addAction(0, getString(R.string.action_disarm), disarmIntent)
+      .build()
+  }
+
+  private fun buildAlarmNotification(deviceName: String, timestampMillis: Long): Notification {
+    val openIntent =
+      PendingIntent.getActivity(
+        this,
+        20,
+        Intent(this, MainActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val stopIntent =
+      PendingIntent.getService(
+        this,
+        21,
+        Intent(this, BluetoothGuardService::class.java).apply { action = ACTION_STOP_ALARM },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val snoozeIntent =
+      PendingIntent.getService(
+        this,
+        22,
+        Intent(this, BluetoothGuardService::class.java).apply { action = ACTION_SNOOZE_ALARM },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val timeLabel = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(timestampMillis))
+
+    return NotificationCompat.Builder(this, ALARM_CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_tile_shield)
+      .setContentTitle("Accidental Bluetooth Connection!")
+      .setContentText("$deviceName connected at $timeLabel while phone was idle/locked.")
+      .setStyle(
+        NotificationCompat.BigTextStyle()
+          .bigText(
+            "$deviceName connected unexpectedly at $timeLabel. Tap Stop Alarm or Snooze to silence."
+          )
+      )
+      .setPriority(NotificationCompat.PRIORITY_MAX)
+      .setCategory(NotificationCompat.CATEGORY_ALARM)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setOngoing(true)
+      .setAutoCancel(false)
+      .setContentIntent(openIntent)
+      .addAction(0, getString(R.string.action_stop_alarm), stopIntent)
+      .addAction(0, getString(R.string.action_snooze), snoozeIntent)
+      .build()
+  }
+
+  private fun acquireWakeLockSafely(timeoutMillis: Long) {
+    runCatching {
+      if (wakeLock == null) {
+        wakeLock =
+          powerManager
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BluetoothGuard:AlarmWakeLock")
+            .apply { setReferenceCounted(false) }
+      }
+      wakeLock?.acquire(timeoutMillis)
+    }
+  }
+
+  private fun releaseWakeLockIfIdle() {
+    if (pendingGraceJobs.isEmpty() && !AlarmStateHolder.state.value.activeAlarm.isRinging) {
+      releaseWakeLockSafely()
+    }
+  }
+
+  private fun releaseWakeLockSafely() {
+    runCatching {
+      if (wakeLock?.isHeld == true) {
+        wakeLock?.release()
+      }
+    }
+  }
+
+  private fun stopServiceCleanly() {
+    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    stopSelf()
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Bluetooth Guard",
+  "description": "Detects accidental Bluetooth connections while your phone is locked or idle and triggers a loud alarm.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
