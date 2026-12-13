@@ -90,6 +90,7 @@ class BluetoothGuardService : Service() {
   private var snoozeExpiryJob: Job? = null
 
   private val pendingGraceJobs = ConcurrentHashMap<String, Job>()
+  private val idleWatchdogJobs = ConcurrentHashMap<String, Job>()
   private val lastProfileEventByAddress = ConcurrentHashMap<String, Long>()
   private val lastAlarmTriggeredByAddress = ConcurrentHashMap<String, Long>()
 
@@ -366,55 +367,13 @@ class BluetoothGuardService : Service() {
           if (preCheck != SuppressionReason.NONE) {
             AlarmStateHolder.setLastSuppressionReason(preCheck)
             releaseWakeLockIfIdle()
+            if (preCheck == SuppressionReason.PHONE_IN_ACTIVE_USE) {
+              startIdleScreenWatchdog(address, deviceName)
+            }
             return@launch
           }
 
-          if (graceSeconds > 0) {
-            for (remaining in graceSeconds downTo 1) {
-              AlarmStateHolder.setPendingGrace(
-                PendingGraceState(
-                  deviceName = deviceName,
-                  deviceAddress = address,
-                  remainingSeconds = remaining,
-                )
-              )
-              delay(1000L)
-              val midReason =
-                GuardRuleEvaluator.evaluateConnection(
-                  deviceAddress = address,
-                  settings = currentSettings,
-                  env = captureEnvironment(),
-                  isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
-                  lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
-                  isStillConnected = AlarmStateHolder.state.value.connectedDevices.containsKey(address),
-                )
-              if (midReason != SuppressionReason.NONE) {
-                AlarmStateHolder.setLastSuppressionReason(midReason)
-                AlarmStateHolder.setPendingGrace(null)
-                releaseWakeLockIfIdle()
-                return@launch
-              }
-            }
-          }
-
-          val postNow = System.currentTimeMillis()
-          val postReason =
-            GuardRuleEvaluator.evaluateConnection(
-              deviceAddress = address,
-              settings = currentSettings,
-              env = captureEnvironment(postNow),
-              isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
-              lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
-              isStillConnected = AlarmStateHolder.state.value.connectedDevices.containsKey(address),
-            )
-
-          if (postReason == SuppressionReason.NONE) {
-            triggerAlarm(deviceName, address, postNow)
-          } else {
-            AlarmStateHolder.setLastSuppressionReason(postReason)
-            AlarmStateHolder.setPendingGrace(null)
-            releaseWakeLockIfIdle()
-          }
+          runGraceAndTrigger(address, deviceName, graceSeconds, isScreenIdle = false)
         } finally {
           pendingGraceJobs.remove(address)
           if (AlarmStateHolder.state.value.pendingGrace?.deviceAddress == address) {
@@ -426,10 +385,156 @@ class BluetoothGuardService : Service() {
     pendingGraceJobs[address] = job
   }
 
+  private suspend fun runGraceAndTrigger(
+    address: String,
+    deviceName: String,
+    graceSeconds: Int,
+    isScreenIdle: Boolean,
+  ) {
+    if (graceSeconds > 0) {
+      for (remaining in graceSeconds downTo 1) {
+        AlarmStateHolder.setPendingGrace(
+          PendingGraceState(
+            deviceName = deviceName,
+            deviceAddress = address,
+            remainingSeconds = remaining,
+          )
+        )
+        delay(1000L)
+        if (isScreenIdle && (audioManager.isMusicActive || samplePhoneMoving())) {
+          AlarmStateHolder.setLastSuppressionReason(SuppressionReason.PHONE_IN_ACTIVE_USE)
+          AlarmStateHolder.setPendingGrace(null)
+          releaseWakeLockIfIdle()
+          return
+        }
+        val midReason =
+          GuardRuleEvaluator.evaluateConnection(
+            deviceAddress = address,
+            settings = currentSettings,
+            env = captureEnvironment(isScreenIdle = isScreenIdle),
+            isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
+            lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
+            isStillConnected = AlarmStateHolder.state.value.connectedDevices.containsKey(address),
+          )
+        if (midReason != SuppressionReason.NONE) {
+          AlarmStateHolder.setLastSuppressionReason(midReason)
+          AlarmStateHolder.setPendingGrace(null)
+          releaseWakeLockIfIdle()
+          return
+        }
+      }
+    }
+
+    val postNow = System.currentTimeMillis()
+    val postReason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = address,
+        settings = currentSettings,
+        env = captureEnvironment(postNow, isScreenIdle = isScreenIdle),
+        isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
+        lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
+        isStillConnected = AlarmStateHolder.state.value.connectedDevices.containsKey(address),
+      )
+
+    if (postReason == SuppressionReason.NONE) {
+      triggerAlarm(deviceName, address, postNow)
+    } else {
+      AlarmStateHolder.setLastSuppressionReason(postReason)
+      AlarmStateHolder.setPendingGrace(null)
+      releaseWakeLockIfIdle()
+    }
+  }
+
+  private fun startIdleScreenWatchdog(address: String, deviceName: String) {
+    val timeoutSeconds = currentSettings.idleScreenTimeoutSeconds
+    if (timeoutSeconds <= 0) return
+    if (idleWatchdogJobs.containsKey(address)) return
+
+    val watchdogJob =
+      serviceScope.launch {
+        try {
+          var idleSeconds = 0
+          val stepSeconds = 5
+          while (
+            AlarmStateHolder.state.value.connectedDevices.containsKey(address) &&
+              currentSettings.effectiveStatus() == GuardStatus.ARMED &&
+              currentSettings.idleScreenTimeoutSeconds > 0
+          ) {
+            delay(stepSeconds * 1000L)
+            if (!AlarmStateHolder.state.value.connectedDevices.containsKey(address)) break
+            if (AlarmStateHolder.state.value.activeAlarm.isRinging) continue
+            if (pendingGraceJobs.containsKey(address)) continue
+
+            val audioMode = audioManager.mode
+            val isCall =
+              audioMode == AudioManager.MODE_IN_CALL ||
+                audioMode == AudioManager.MODE_IN_COMMUNICATION
+            if (audioManager.isMusicActive || isCall) {
+              idleSeconds = 0
+              continue
+            }
+
+            val envNow = captureEnvironment(isScreenIdle = false)
+            val screenBecameInactive =
+              !envNow.isInteractive ||
+                envNow.isDeviceLocked ||
+                !envNow.isDisplayOn ||
+                (currentSettings.pocketDetectionEnabled && envNow.isPocketCovered)
+
+            if (screenBecameInactive) {
+              val graceSeconds = currentSettings.graceDelaySeconds
+              acquireWakeLockSafely((graceSeconds + 45) * 1000L)
+              val graceJob =
+                serviceScope.launch {
+                  try {
+                    runGraceAndTrigger(address, deviceName, graceSeconds, isScreenIdle = false)
+                  } finally {
+                    pendingGraceJobs.remove(address)
+                    if (AlarmStateHolder.state.value.pendingGrace?.deviceAddress == address) {
+                      AlarmStateHolder.setPendingGrace(null)
+                    }
+                  }
+                }
+              pendingGraceJobs[address] = graceJob
+              break
+            }
+
+            if (samplePhoneMoving()) {
+              idleSeconds = 0
+            } else {
+              idleSeconds += stepSeconds
+              if (idleSeconds >= currentSettings.idleScreenTimeoutSeconds) {
+                val graceSeconds = currentSettings.graceDelaySeconds
+                acquireWakeLockSafely((graceSeconds + 45) * 1000L)
+                val graceJob =
+                  serviceScope.launch {
+                    try {
+                      runGraceAndTrigger(address, deviceName, graceSeconds, isScreenIdle = true)
+                    } finally {
+                      pendingGraceJobs.remove(address)
+                      if (AlarmStateHolder.state.value.pendingGrace?.deviceAddress == address) {
+                        AlarmStateHolder.setPendingGrace(null)
+                      }
+                    }
+                  }
+                pendingGraceJobs[address] = graceJob
+                break
+              }
+            }
+          }
+        } finally {
+          idleWatchdogJobs.remove(address)
+        }
+      }
+
+    idleWatchdogJobs[address] = watchdogJob
+  }
+
   private fun handleDeviceDisconnected(device: BluetoothDevice) {
     val address = device.address?.uppercase() ?: return
     AlarmStateHolder.markDeviceDisconnected(address)
 
+    idleWatchdogJobs.remove(address)?.cancel()
     pendingGraceJobs.remove(address)?.let { job ->
       job.cancel()
       AlarmStateHolder.setPendingGrace(null)
@@ -503,13 +608,16 @@ class BluetoothGuardService : Service() {
   }
 
   private fun cancelAllPendingGrace() {
+    idleWatchdogJobs.values.forEach { it.cancel() }
+    idleWatchdogJobs.clear()
     pendingGraceJobs.values.forEach { it.cancel() }
     pendingGraceJobs.clear()
     AlarmStateHolder.setPendingGrace(null)
   }
 
   private suspend fun captureEnvironment(
-    nowMillis: Long = System.currentTimeMillis()
+    nowMillis: Long = System.currentTimeMillis(),
+    isScreenIdle: Boolean = false,
   ): GuardEnvironmentState {
     val audioMode = audioManager.mode
     val isCall =
@@ -536,12 +644,70 @@ class BluetoothGuardService : Service() {
       isDeviceLocked = isLocked,
       isDisplayOn = isDisplayOn,
       isPocketCovered = isPocketCovered,
+      isScreenIdle = isScreenIdle,
       isCallActive = isCall,
       isBluetoothEnabled = BluetoothMonitorHelper.isBluetoothEnabled(this),
       hasRequiredPermissions = BluetoothMonitorHelper.hasAllGuardPermissions(this),
       nowMillis = nowMillis,
       localMinutesOfDay = GuardEnvironmentState.currentLocalMinutesOfDay(nowMillis),
     )
+  }
+
+  private suspend fun samplePhoneMoving(): Boolean {
+    val sensor =
+      sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        ?: return false
+
+    return withTimeoutOrNull(320L) {
+      suspendCancellableCoroutine { cont ->
+        var baseX: Float? = null
+        var baseY: Float? = null
+        var baseZ: Float? = null
+        var maxDelta = 0f
+        var samples = 0
+
+        val listener =
+          object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+              val x = event.values.getOrElse(0) { 0f }
+              val y = event.values.getOrElse(1) { 0f }
+              val z = event.values.getOrElse(2) { 0f }
+              if (baseX == null) {
+                baseX = x
+                baseY = y
+                baseZ = z
+              } else {
+                val dx = x - (baseX ?: x)
+                val dy = y - (baseY ?: y)
+                val dz = z - (baseZ ?: z)
+                val delta = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+                if (delta > maxDelta) maxDelta = delta
+              }
+              samples++
+              if (samples >= 5) {
+                sensorManager.unregisterListener(this)
+                if (cont.isActive) {
+                  cont.resume(maxDelta > 0.35f)
+                }
+              }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+          }
+
+        val registered =
+          runCatching {
+              sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            }
+            .getOrDefault(false)
+        if (!registered) {
+          if (cont.isActive) cont.resume(false)
+        } else {
+          cont.invokeOnCancellation { runCatching { sensorManager.unregisterListener(listener) } }
+        }
+      }
+    } ?: false
   }
 
   private suspend fun samplePocketCovered(): Boolean {

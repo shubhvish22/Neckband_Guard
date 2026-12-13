@@ -26,6 +26,7 @@ data class GuardEnvironmentState(
   val isDeviceLocked: Boolean,
   val isDisplayOn: Boolean = true,
   val isPocketCovered: Boolean = false,
+  val isScreenIdle: Boolean = false,
   val isCallActive: Boolean,
   val isBluetoothEnabled: Boolean,
   val hasRequiredPermissions: Boolean,
@@ -57,11 +58,13 @@ object GuardRuleEvaluator {
     isDisplayOn: Boolean = true,
     isPocketCovered: Boolean = false,
     pocketDetectionEnabled: Boolean = true,
+    isScreenIdle: Boolean = false,
     alertWhenUnlocked: Boolean,
   ): Boolean {
     if (alertWhenUnlocked) return true
     if (!isInteractive || isDeviceLocked || !isDisplayOn) return true
     if (pocketDetectionEnabled && isPocketCovered) return true
+    if (isScreenIdle) return true
     return false
   }
 
@@ -107,6 +110,7 @@ object GuardRuleEvaluator {
         isDisplayOn = env.isDisplayOn,
         isPocketCovered = env.isPocketCovered,
         pocketDetectionEnabled = settings.pocketDetectionEnabled,
+        isScreenIdle = env.isScreenIdle,
         alertWhenUnlocked = settings.alertWhenUnlocked,
       )
     ) {

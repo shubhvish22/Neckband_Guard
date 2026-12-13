@@ -43,6 +43,7 @@ class GuardRuleEvaluatorTest {
     isDeviceLocked: Boolean = true,
     isDisplayOn: Boolean = true,
     isPocketCovered: Boolean = false,
+    isScreenIdle: Boolean = false,
     isCallActive: Boolean = false,
     isBluetoothEnabled: Boolean = true,
     hasRequiredPermissions: Boolean = true,
@@ -54,6 +55,7 @@ class GuardRuleEvaluatorTest {
       isDeviceLocked = isDeviceLocked,
       isDisplayOn = isDisplayOn,
       isPocketCovered = isPocketCovered,
+      isScreenIdle = isScreenIdle,
       isCallActive = isCallActive,
       isBluetoothEnabled = isBluetoothEnabled,
       hasRequiredPermissions = hasRequiredPermissions,
@@ -226,5 +228,18 @@ class GuardRuleEvaluatorTest {
         lastTriggeredAtMillis = null,
       )
     assertEquals(SuppressionReason.NONE, dozeReason)
+  }
+
+  @Test
+  fun `fires when user falls asleep and screen stays ON idle and still`() {
+    val sleepIdleReason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(alertWhenUnlocked = false),
+        env = baseEnv(isInteractive = true, isDeviceLocked = false, isDisplayOn = true, isPocketCovered = false, isScreenIdle = true),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+      )
+    assertEquals(SuppressionReason.NONE, sleepIdleReason)
   }
 }

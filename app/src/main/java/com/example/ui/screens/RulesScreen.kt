@@ -70,6 +70,7 @@ fun RulesScreen(
   uiState: BluetoothGuardUiState,
   onSetAlertWhenUnlocked: (Boolean) -> Unit,
   onSetPocketDetection: (Boolean) -> Unit,
+  onSetIdleScreenTimeout: (Int) -> Unit,
   onSetGraceDelay: (Int) -> Unit,
   onSetDedupCooldown: (Int) -> Unit,
   onSetCallSuppression: (Boolean) -> Unit,
@@ -133,6 +134,38 @@ fun RulesScreen(
             onCheckedChange = onSetPocketDetection,
             tag = "pocket_detection_switch",
           )
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+          Column {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text("Sleep / Idle Screen Timeout", style = MaterialTheme.typography.bodyLarge)
+              Text(
+                text =
+                  if (settings.idleScreenTimeoutSeconds == 0) "Off"
+                  else "${settings.idleScreenTimeoutSeconds}s",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            Text(
+              text =
+                "If screen stays ON while you fall asleep (phone still, no audio playing), alert automatically after this idle time.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Slider(
+              value = (settings.idleScreenTimeoutSeconds / 15f),
+              onValueChange = { onSetIdleScreenTimeout((it.roundToInt() * 15).coerceIn(0, 300)) },
+              valueRange = 0f..20f,
+              steps = 19,
+              modifier = Modifier.testTag("idle_screen_timeout_slider"),
+            )
+          }
 
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 

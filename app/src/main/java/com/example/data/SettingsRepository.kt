@@ -29,6 +29,7 @@ class SettingsRepository(private val context: Context) {
     val DEVICE_ALIASES = stringSetPreferencesKey("device_aliases")
     val ALERT_WHEN_UNLOCKED = booleanPreferencesKey("alert_when_unlocked")
     val POCKET_DETECTION_ENABLED = booleanPreferencesKey("pocket_detection_enabled")
+    val IDLE_SCREEN_TIMEOUT_SECONDS = intPreferencesKey("idle_screen_timeout_seconds")
     val GRACE_DELAY_SECONDS = intPreferencesKey("grace_delay_seconds")
     val DEDUP_COOLDOWN_SECONDS = intPreferencesKey("dedup_cooldown_seconds")
     val CALL_SUPPRESSION_ENABLED = booleanPreferencesKey("call_suppression_enabled")
@@ -60,6 +61,7 @@ class SettingsRepository(private val context: Context) {
         deviceAliases = decodeAliasSet(prefs[Keys.DEVICE_ALIASES] ?: emptySet()),
         alertWhenUnlocked = prefs[Keys.ALERT_WHEN_UNLOCKED] ?: false,
         pocketDetectionEnabled = prefs[Keys.POCKET_DETECTION_ENABLED] ?: true,
+        idleScreenTimeoutSeconds = (prefs[Keys.IDLE_SCREEN_TIMEOUT_SECONDS] ?: 60).coerceIn(0, 300),
         graceDelaySeconds = (prefs[Keys.GRACE_DELAY_SECONDS] ?: 5).coerceIn(0, 30),
         dedupCooldownSeconds = (prefs[Keys.DEDUP_COOLDOWN_SECONDS] ?: 5).coerceIn(0, 60),
         callSuppressionEnabled = prefs[Keys.CALL_SUPPRESSION_ENABLED] ?: true,
@@ -171,6 +173,10 @@ class SettingsRepository(private val context: Context) {
 
   suspend fun setPocketDetectionEnabled(enabled: Boolean) {
     context.dataStore.edit { prefs -> prefs[Keys.POCKET_DETECTION_ENABLED] = enabled }
+  }
+
+  suspend fun setIdleScreenTimeoutSeconds(seconds: Int) {
+    context.dataStore.edit { prefs -> prefs[Keys.IDLE_SCREEN_TIMEOUT_SECONDS] = seconds.coerceIn(0, 300) }
   }
 
   suspend fun setGraceDelaySeconds(seconds: Int) {

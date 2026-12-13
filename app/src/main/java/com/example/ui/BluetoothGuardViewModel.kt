@@ -228,6 +228,10 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
     viewModelScope.launch { repository.setPocketDetectionEnabled(enabled) }
   }
 
+  fun setIdleScreenTimeoutSeconds(seconds: Int) {
+    viewModelScope.launch { repository.setIdleScreenTimeoutSeconds(seconds) }
+  }
+
   fun setGraceDelaySeconds(seconds: Int) {
     viewModelScope.launch { repository.setGraceDelaySeconds(seconds) }
   }
