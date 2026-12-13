@@ -24,6 +24,8 @@ enum class SuppressionReason {
 data class GuardEnvironmentState(
   val isInteractive: Boolean,
   val isDeviceLocked: Boolean,
+  val isDisplayOn: Boolean = true,
+  val isPocketCovered: Boolean = false,
   val isCallActive: Boolean,
   val isBluetoothEnabled: Boolean,
   val hasRequiredPermissions: Boolean,
@@ -52,10 +54,15 @@ object GuardRuleEvaluator {
   fun isPhoneNotInActiveUse(
     isInteractive: Boolean,
     isDeviceLocked: Boolean,
+    isDisplayOn: Boolean = true,
+    isPocketCovered: Boolean = false,
+    pocketDetectionEnabled: Boolean = true,
     alertWhenUnlocked: Boolean,
   ): Boolean {
     if (alertWhenUnlocked) return true
-    return !isInteractive || isDeviceLocked
+    if (!isInteractive || isDeviceLocked || !isDisplayOn) return true
+    if (pocketDetectionEnabled && isPocketCovered) return true
+    return false
   }
 
   fun isWithinQuietHours(localMinutesOfDay: Int, settings: AppSettings): Boolean {
@@ -97,6 +104,9 @@ object GuardRuleEvaluator {
       !isPhoneNotInActiveUse(
         isInteractive = env.isInteractive,
         isDeviceLocked = env.isDeviceLocked,
+        isDisplayOn = env.isDisplayOn,
+        isPocketCovered = env.isPocketCovered,
+        pocketDetectionEnabled = settings.pocketDetectionEnabled,
         alertWhenUnlocked = settings.alertWhenUnlocked,
       )
     ) {

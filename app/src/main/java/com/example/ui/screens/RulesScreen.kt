@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PhonelinkLock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
@@ -68,6 +69,7 @@ import kotlin.math.roundToInt
 fun RulesScreen(
   uiState: BluetoothGuardUiState,
   onSetAlertWhenUnlocked: (Boolean) -> Unit,
+  onSetPocketDetection: (Boolean) -> Unit,
   onSetGraceDelay: (Int) -> Unit,
   onSetDedupCooldown: (Int) -> Unit,
   onSetCallSuppression: (Boolean) -> Unit,
@@ -113,11 +115,23 @@ fun RulesScreen(
               if (settings.alertWhenUnlocked) {
                 "Alarms sound even while you are actively using the phone."
               } else {
-                "Recommended: Only alerts when screen is off or device is locked."
+                "Recommended: Stays silent while screen is uncovered and in active use."
               },
             checked = settings.alertWhenUnlocked,
             onCheckedChange = onSetAlertWhenUnlocked,
             tag = "alert_when_unlocked_switch",
+          )
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+          RuleToggleRow(
+            icon = Icons.Filled.PhonelinkLock,
+            title = "Pocket & Cover Detection",
+            subtitle =
+              "Alerts even when screen is ON and unlocked if the proximity sensor detects the phone is inside a pocket, bag, or face-down.",
+            checked = settings.pocketDetectionEnabled,
+            onCheckedChange = onSetPocketDetection,
+            tag = "pocket_detection_switch",
           )
 
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

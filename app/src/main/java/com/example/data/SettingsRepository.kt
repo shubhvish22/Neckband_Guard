@@ -28,6 +28,7 @@ class SettingsRepository(private val context: Context) {
     val IGNORED_ADDRESSES = stringSetPreferencesKey("ignored_addresses")
     val DEVICE_ALIASES = stringSetPreferencesKey("device_aliases")
     val ALERT_WHEN_UNLOCKED = booleanPreferencesKey("alert_when_unlocked")
+    val POCKET_DETECTION_ENABLED = booleanPreferencesKey("pocket_detection_enabled")
     val GRACE_DELAY_SECONDS = intPreferencesKey("grace_delay_seconds")
     val DEDUP_COOLDOWN_SECONDS = intPreferencesKey("dedup_cooldown_seconds")
     val CALL_SUPPRESSION_ENABLED = booleanPreferencesKey("call_suppression_enabled")
@@ -58,6 +59,7 @@ class SettingsRepository(private val context: Context) {
         ignoredAddresses = prefs[Keys.IGNORED_ADDRESSES] ?: emptySet(),
         deviceAliases = decodeAliasSet(prefs[Keys.DEVICE_ALIASES] ?: emptySet()),
         alertWhenUnlocked = prefs[Keys.ALERT_WHEN_UNLOCKED] ?: false,
+        pocketDetectionEnabled = prefs[Keys.POCKET_DETECTION_ENABLED] ?: true,
         graceDelaySeconds = (prefs[Keys.GRACE_DELAY_SECONDS] ?: 5).coerceIn(0, 30),
         dedupCooldownSeconds = (prefs[Keys.DEDUP_COOLDOWN_SECONDS] ?: 5).coerceIn(0, 60),
         callSuppressionEnabled = prefs[Keys.CALL_SUPPRESSION_ENABLED] ?: true,
@@ -165,6 +167,10 @@ class SettingsRepository(private val context: Context) {
 
   suspend fun setAlertWhenUnlocked(enabled: Boolean) {
     context.dataStore.edit { prefs -> prefs[Keys.ALERT_WHEN_UNLOCKED] = enabled }
+  }
+
+  suspend fun setPocketDetectionEnabled(enabled: Boolean) {
+    context.dataStore.edit { prefs -> prefs[Keys.POCKET_DETECTION_ENABLED] = enabled }
   }
 
   suspend fun setGraceDelaySeconds(seconds: Int) {

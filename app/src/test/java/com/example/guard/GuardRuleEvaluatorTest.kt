@@ -41,6 +41,8 @@ class GuardRuleEvaluatorTest {
   private fun baseEnv(
     isInteractive: Boolean = false,
     isDeviceLocked: Boolean = true,
+    isDisplayOn: Boolean = true,
+    isPocketCovered: Boolean = false,
     isCallActive: Boolean = false,
     isBluetoothEnabled: Boolean = true,
     hasRequiredPermissions: Boolean = true,
@@ -50,6 +52,8 @@ class GuardRuleEvaluatorTest {
     GuardEnvironmentState(
       isInteractive = isInteractive,
       isDeviceLocked = isDeviceLocked,
+      isDisplayOn = isDisplayOn,
+      isPocketCovered = isPocketCovered,
       isCallActive = isCallActive,
       isBluetoothEnabled = isBluetoothEnabled,
       hasRequiredPermissions = hasRequiredPermissions,
@@ -183,5 +187,44 @@ class GuardRuleEvaluatorTest {
         isStillConnected = false,
       )
     assertEquals(SuppressionReason.DISCONNECTED_BEFORE_GRACE, disconnectedReason)
+  }
+
+  @Test
+  fun `fires when unlocked phone with screen ON is inside a pocket`() {
+    val pocketReason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(alertWhenUnlocked = false).copy(pocketDetectionEnabled = true),
+        env = baseEnv(isInteractive = true, isDeviceLocked = false, isDisplayOn = true, isPocketCovered = true),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+      )
+    assertEquals(SuppressionReason.NONE, pocketReason)
+  }
+
+  @Test
+  fun `suppresses when screen is ON unlocked and uncovered in active use even with no media playing`() {
+    val activeScreenReason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(alertWhenUnlocked = false).copy(pocketDetectionEnabled = true),
+        env = baseEnv(isInteractive = true, isDeviceLocked = false, isDisplayOn = true, isPocketCovered = false),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+      )
+    assertEquals(SuppressionReason.PHONE_IN_ACTIVE_USE, activeScreenReason)
+  }
+
+  @Test
+  fun `fires when display is in Always-On or Doze state`() {
+    val dozeReason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(alertWhenUnlocked = false),
+        env = baseEnv(isInteractive = true, isDeviceLocked = false, isDisplayOn = false, isPocketCovered = false),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+      )
+    assertEquals(SuppressionReason.NONE, dozeReason)
   }
 }

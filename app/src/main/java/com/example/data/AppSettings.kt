@@ -26,6 +26,7 @@ data class AppSettings(
   val ignoredAddresses: Set<String> = emptySet(),
   val deviceAliases: Map<String, String> = emptyMap(),
   val alertWhenUnlocked: Boolean = false,
+  val pocketDetectionEnabled: Boolean = true,
   val graceDelaySeconds: Int = 5,
   val dedupCooldownSeconds: Int = 5,
   val callSuppressionEnabled: Boolean = true,

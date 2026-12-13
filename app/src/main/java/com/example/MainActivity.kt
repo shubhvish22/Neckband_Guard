@@ -307,6 +307,7 @@ fun BluetoothGuardApp(viewModel: BluetoothGuardViewModel = viewModel()) {
               RulesScreen(
                 uiState = uiState,
                 onSetAlertWhenUnlocked = viewModel::setAlertWhenUnlocked,
+                onSetPocketDetection = viewModel::setPocketDetectionEnabled,
                 onSetGraceDelay = viewModel::setGraceDelaySeconds,
                 onSetDedupCooldown = viewModel::setDedupCooldownSeconds,
                 onSetCallSuppression = viewModel::setCallSuppressionEnabled,

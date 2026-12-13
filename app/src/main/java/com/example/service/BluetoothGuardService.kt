@@ -17,10 +17,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.view.Display
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -48,6 +54,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 class BluetoothGuardService : Service() {
 
@@ -72,6 +81,8 @@ class BluetoothGuardService : Service() {
   private lateinit var powerManager: PowerManager
   private lateinit var keyguardManager: KeyguardManager
   private lateinit var audioManager: AudioManager
+  private lateinit var displayManager: DisplayManager
+  private lateinit var sensorManager: SensorManager
 
   private var currentSettings = AppSettings()
   private var isReceiverRegistered = false
@@ -147,6 +158,8 @@ class BluetoothGuardService : Service() {
     powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
     keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+    sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
     createNotificationChannels()
 
@@ -334,27 +347,28 @@ class BluetoothGuardService : Service() {
     }
     lastProfileEventByAddress[address] = now
 
-    val preCheck =
-      GuardRuleEvaluator.evaluateConnection(
-        deviceAddress = address,
-        settings = currentSettings,
-        env = captureEnvironment(now),
-        isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
-        lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
-        isStillConnected = true,
-      )
-
-    if (preCheck != SuppressionReason.NONE) {
-      AlarmStateHolder.setLastSuppressionReason(preCheck)
-      return
-    }
-
     val graceSeconds = currentSettings.graceDelaySeconds
     acquireWakeLockSafely((graceSeconds + 45) * 1000L)
 
     val job =
       serviceScope.launch {
         try {
+          val preCheck =
+            GuardRuleEvaluator.evaluateConnection(
+              deviceAddress = address,
+              settings = currentSettings,
+              env = captureEnvironment(now),
+              isAlarmCurrentlyRinging = AlarmStateHolder.state.value.activeAlarm.isRinging,
+              lastTriggeredAtMillis = lastAlarmTriggeredByAddress[address],
+              isStillConnected = AlarmStateHolder.state.value.connectedDevices.containsKey(address),
+            )
+
+          if (preCheck != SuppressionReason.NONE) {
+            AlarmStateHolder.setLastSuppressionReason(preCheck)
+            releaseWakeLockIfIdle()
+            return@launch
+          }
+
           if (graceSeconds > 0) {
             for (remaining in graceSeconds downTo 1) {
               AlarmStateHolder.setPendingGrace(
@@ -438,12 +452,21 @@ class BluetoothGuardService : Service() {
 
   private fun handleDeviceUnlocked() {
     if (currentSettings.alertWhenUnlocked) return
-    if (pendingGraceJobs.isNotEmpty()) {
-      cancelAllPendingGrace()
-      AlarmStateHolder.setLastSuppressionReason(SuppressionReason.PHONE_IN_ACTIVE_USE)
-    }
-    if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
-      stopActiveAlarm()
+    serviceScope.launch {
+      val covered =
+        if (currentSettings.pocketDetectionEnabled) {
+          samplePocketCovered()
+        } else {
+          false
+        }
+      if (covered) return@launch
+      if (pendingGraceJobs.isNotEmpty()) {
+        cancelAllPendingGrace()
+        AlarmStateHolder.setLastSuppressionReason(SuppressionReason.PHONE_IN_ACTIVE_USE)
+      }
+      if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
+        stopActiveAlarm()
+      }
     }
   }
 
@@ -485,19 +508,74 @@ class BluetoothGuardService : Service() {
     AlarmStateHolder.setPendingGrace(null)
   }
 
-  private fun captureEnvironment(nowMillis: Long = System.currentTimeMillis()): GuardEnvironmentState {
+  private suspend fun captureEnvironment(
+    nowMillis: Long = System.currentTimeMillis()
+  ): GuardEnvironmentState {
     val audioMode = audioManager.mode
     val isCall =
       audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_IN_COMMUNICATION
+    val isInteractive = powerManager.isInteractive
+    val isLocked = keyguardManager.isDeviceLocked
+    val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+    val isDisplayOn = display == null || display.state == Display.STATE_ON
+    val isPocketCovered =
+      if (
+        isInteractive &&
+          !isLocked &&
+          isDisplayOn &&
+          currentSettings.pocketDetectionEnabled &&
+          !currentSettings.alertWhenUnlocked
+      ) {
+        samplePocketCovered()
+      } else {
+        false
+      }
+
     return GuardEnvironmentState(
-      isInteractive = powerManager.isInteractive,
-      isDeviceLocked = keyguardManager.isDeviceLocked,
+      isInteractive = isInteractive,
+      isDeviceLocked = isLocked,
+      isDisplayOn = isDisplayOn,
+      isPocketCovered = isPocketCovered,
       isCallActive = isCall,
       isBluetoothEnabled = BluetoothMonitorHelper.isBluetoothEnabled(this),
       hasRequiredPermissions = BluetoothMonitorHelper.hasAllGuardPermissions(this),
       nowMillis = nowMillis,
       localMinutesOfDay = GuardEnvironmentState.currentLocalMinutesOfDay(nowMillis),
     )
+  }
+
+  private suspend fun samplePocketCovered(): Boolean {
+    val proximitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY) ?: return false
+    return withTimeoutOrNull(380L) {
+      suspendCancellableCoroutine { cont ->
+        val listener =
+          object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+              sensorManager.unregisterListener(this)
+              val distance = event.values.firstOrNull() ?: proximitySensor.maximumRange
+              if (cont.isActive) {
+                cont.resume(distance < proximitySensor.maximumRange)
+              }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+          }
+        val registered =
+          runCatching {
+              sensorManager.registerListener(
+                listener,
+                proximitySensor,
+                SensorManager.SENSOR_DELAY_FASTEST,
+              )
+            }
+            .getOrDefault(false)
+        if (!registered) {
+          if (cont.isActive) cont.resume(false)
+        } else {
+          cont.invokeOnCancellation { runCatching { sensorManager.unregisterListener(listener) } }
+        }
+      }
+    } ?: false
   }
 
   private fun updateGuardNotification() {
