@@ -264,18 +264,46 @@ private fun DeviceRuleCard(
           )
         }
 
-        if (device.isConnected) {
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Surface(
             shape = MaterialTheme.shapes.small,
-            color = armedColor.copy(alpha = 0.16f),
+            color =
+              when {
+                isIgnored -> MaterialTheme.colorScheme.tertiaryContainer
+                effectivelyMonitored -> MaterialTheme.colorScheme.primaryContainer
+                else -> MaterialTheme.colorScheme.surfaceVariant
+              },
           ) {
             Text(
-              text = "Connected",
+              text =
+                when {
+                  isIgnored -> "Ignored"
+                  effectivelyMonitored -> "Monitored"
+                  else -> "Not Watched"
+                },
               style = MaterialTheme.typography.labelSmall,
-              color = armedColor,
-              fontWeight = FontWeight.Bold,
+              color =
+                when {
+                  isIgnored -> MaterialTheme.colorScheme.onTertiaryContainer
+                  effectivelyMonitored -> MaterialTheme.colorScheme.onPrimaryContainer
+                  else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
+          }
+          if (device.isConnected) {
+            Surface(
+              shape = MaterialTheme.shapes.small,
+              color = armedColor.copy(alpha = 0.16f),
+            ) {
+              Text(
+                text = "Connected",
+                style = MaterialTheme.typography.labelSmall,
+                color = armedColor,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              )
+            }
           }
         }
       }

@@ -10,10 +10,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -40,6 +42,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -58,6 +63,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.BluetoothGuardViewModel
+import com.example.ui.components.ActiveAlarmBanner
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DevicesScreen
@@ -144,11 +150,17 @@ fun BluetoothGuardApp(viewModel: BluetoothGuardViewModel = viewModel()) {
     }
   }
 
+  var pendingArmAfterPermission by remember { mutableStateOf(false) }
+
   val permissionLauncher =
     rememberLauncherForActivityResult(
       contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
       viewModel.refreshEnvironment()
+      if (pendingArmAfterPermission) {
+        pendingArmAfterPermission = false
+        viewModel.toggleGuard(true)
+      }
     }
 
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -247,31 +259,39 @@ fun BluetoothGuardApp(viewModel: BluetoothGuardViewModel = viewModel()) {
         }
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-          NavHost(
-            navController = navController,
-            startDestination = GuardDestination.Dashboard.route,
-            modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
-          ) {
-            composable(GuardDestination.Dashboard.route) {
-              DashboardScreen(
-                uiState = uiState,
-                onToggleGuard = { arm ->
-                  if (arm && !uiState.systemHealth.hasBluetoothConnect || arm && !uiState.systemHealth.hasPostNotifications) {
-                    requestRuntimePermissions()
-                  } else {
-                    viewModel.toggleGuard(arm)
-                  }
-                },
-                onStartSnooze = viewModel::startSnooze,
-                onUpdateSnoozeDuration = viewModel::setDefaultSnoozeDuration,
-                onResumeSnooze = viewModel::resumeFromSnooze,
+          Column(modifier = Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+            if (uiState.activeAlarm.isRinging) {
+              ActiveAlarmBanner(
+                activeAlarm = uiState.activeAlarm,
                 onStopAlarm = viewModel::stopActiveAlarm,
                 onSnoozeAlarm = viewModel::snoozeActiveAlarm,
-                onNavigateToDevices = { navigateTo(GuardDestination.Devices.route) },
-                onRequestMissingPermissions = requestRuntimePermissions,
-                onDismissBanner = viewModel::clearBannerMessage,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
               )
             }
+            NavHost(
+              navController = navController,
+              startDestination = GuardDestination.Dashboard.route,
+              modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+              composable(GuardDestination.Dashboard.route) {
+                DashboardScreen(
+                  uiState = uiState,
+                  onToggleGuard = { arm ->
+                    if (arm && (!uiState.systemHealth.hasBluetoothConnect || !uiState.systemHealth.hasPostNotifications)) {
+                      pendingArmAfterPermission = true
+                      requestRuntimePermissions()
+                    } else {
+                      viewModel.toggleGuard(arm)
+                    }
+                  },
+                  onStartSnooze = viewModel::startSnooze,
+                  onUpdateSnoozeDuration = viewModel::setDefaultSnoozeDuration,
+                  onResumeSnooze = viewModel::resumeFromSnooze,
+                  onNavigateToDevices = { navigateTo(GuardDestination.Devices.route) },
+                  onRequestMissingPermissions = requestRuntimePermissions,
+                  onDismissBanner = viewModel::clearBannerMessage,
+                )
+              }
             composable(GuardDestination.Devices.route) {
               DevicesScreen(
                 uiState = uiState,
@@ -300,6 +320,7 @@ fun BluetoothGuardApp(viewModel: BluetoothGuardViewModel = viewModel()) {
               )
             }
             composable(GuardDestination.About.route) { AboutScreen() }
+            }
           }
         }
       }

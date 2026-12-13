@@ -73,7 +73,6 @@ import com.example.bluetooth.BluetoothMonitorHelper
 import com.example.data.GuardStatus
 import com.example.data.WatchMode
 import com.example.ui.BluetoothGuardUiState
-import com.example.ui.components.ActiveAlarmBanner
 import com.example.ui.components.GuardRadarBackdrop
 import com.example.ui.components.formatDurationMillis
 import com.example.ui.theme.LocalGuardColors
@@ -87,8 +86,6 @@ fun DashboardScreen(
   onStartSnooze: (Int) -> Unit,
   onUpdateSnoozeDuration: (Int) -> Unit,
   onResumeSnooze: () -> Unit,
-  onStopAlarm: () -> Unit,
-  onSnoozeAlarm: () -> Unit,
   onNavigateToDevices: () -> Unit,
   onRequestMissingPermissions: () -> Unit,
   onDismissBanner: () -> Unit,
@@ -103,15 +100,6 @@ fun DashboardScreen(
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
-    if (uiState.activeAlarm.isRinging) {
-      item {
-        ActiveAlarmBanner(
-          activeAlarm = uiState.activeAlarm,
-          onStopAlarm = onStopAlarm,
-          onSnoozeAlarm = onSnoozeAlarm,
-        )
-      }
-    }
 
     if (uiState.statusBannerMessage != null) {
       item {

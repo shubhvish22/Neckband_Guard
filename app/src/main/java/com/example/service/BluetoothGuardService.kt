@@ -76,6 +76,7 @@ class BluetoothGuardService : Service() {
   private var currentSettings = AppSettings()
   private var isReceiverRegistered = false
   private var wakeLock: PowerManager.WakeLock? = null
+  private var snoozeExpiryJob: Job? = null
 
   private val pendingGraceJobs = ConcurrentHashMap<String, Job>()
   private val lastProfileEventByAddress = ConcurrentHashMap<String, Long>()
@@ -153,6 +154,8 @@ class BluetoothGuardService : Service() {
       settingsRepository.settingsFlow.distinctUntilChanged().collect { updated ->
         currentSettings = updated
         if (!updated.isGuardArmed) {
+          snoozeExpiryJob?.cancel()
+          snoozeExpiryJob = null
           cancelAllPendingGrace()
           stopActiveAlarm()
           stopServiceCleanly()
@@ -160,6 +163,10 @@ class BluetoothGuardService : Service() {
           if (updated.effectiveStatus() == GuardStatus.SNOOZED) {
             cancelAllPendingGrace()
             stopActiveAlarm()
+            scheduleSnoozeExpiry(updated.snoozeUntilMillis)
+          } else {
+            snoozeExpiryJob?.cancel()
+            snoozeExpiryJob = null
           }
           updateGuardNotification()
         }
@@ -235,6 +242,8 @@ class BluetoothGuardService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onDestroy() {
+    snoozeExpiryJob?.cancel()
+    snoozeExpiryJob = null
     unregisterReceiversSafely()
     cancelAllPendingGrace()
     alarmPlayer.release()
@@ -627,6 +636,18 @@ class BluetoothGuardService : Service() {
         wakeLock?.release()
       }
     }
+  }
+
+  private fun scheduleSnoozeExpiry(snoozeUntilMillis: Long) {
+    snoozeExpiryJob?.cancel()
+    val delayMillis = (snoozeUntilMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+    snoozeExpiryJob =
+      serviceScope.launch {
+        if (delayMillis > 0L) {
+          delay(delayMillis)
+        }
+        settingsRepository.clearSnooze()
+      }
   }
 
   private fun stopServiceCleanly() {
