@@ -138,4 +138,35 @@ object GuardRuleEvaluator {
 
     return SuppressionReason.NONE
   }
+
+  fun shouldAutoStopActiveAlarm(
+    alertWhenUnlocked: Boolean,
+    callSuppressionEnabled: Boolean,
+    pocketDetectionEnabled: Boolean,
+    triggeredBySleepIdle: Boolean,
+    isInteractive: Boolean,
+    isDeviceLocked: Boolean,
+    isDisplayOn: Boolean,
+    isPocketCovered: Boolean,
+    isMusicActive: Boolean,
+    isCallActive: Boolean,
+    phonePickedUpOrTilted: Boolean = false,
+    explicitUnlockOrWakeEvent: Boolean = false,
+  ): Boolean {
+    if (alertWhenUnlocked) return false
+    if (isMusicActive) return true
+    if (callSuppressionEnabled && isCallActive) return true
+
+    val uncoveredUnlockedActiveScreen =
+      isInteractive &&
+        !isDeviceLocked &&
+        isDisplayOn &&
+        (!pocketDetectionEnabled || !isPocketCovered)
+
+    if (!uncoveredUnlockedActiveScreen) return false
+
+    if (explicitUnlockOrWakeEvent) return true
+    if (!triggeredBySleepIdle) return true
+    return phonePickedUpOrTilted
+  }
 }

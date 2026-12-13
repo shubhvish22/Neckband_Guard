@@ -67,6 +67,7 @@ class BluetoothGuardService : Service() {
     const val ACTION_SNOOZE_ALARM = "com.example.action.SNOOZE_ALARM"
     const val ACTION_DISARM_GUARD = "com.example.action.DISARM_GUARD"
     const val ACTION_REFRESH_STATE = "com.example.action.REFRESH_STATE"
+    const val ACTION_USER_USING_PHONE = "com.example.action.USER_USING_PHONE"
 
     const val GUARD_CHANNEL_ID = "guard_monitoring_channel"
     const val ALARM_CHANNEL_ID = "accidental_connection_alarm_channel"
@@ -89,6 +90,7 @@ class BluetoothGuardService : Service() {
   private var isReceiverRegistered = false
   private var wakeLock: PowerManager.WakeLock? = null
   private var snoozeExpiryJob: Job? = null
+  private var activeAlarmWatcherJob: Job? = null
 
   private val pendingGraceJobs = ConcurrentHashMap<String, Job>()
   private val idleWatchdogJobs = ConcurrentHashMap<String, Job>()
@@ -147,6 +149,9 @@ class BluetoothGuardService : Service() {
           }
           Intent.ACTION_USER_PRESENT -> {
             handleDeviceUnlocked()
+          }
+          Intent.ACTION_SCREEN_ON -> {
+            handleScreenTurnedOn()
           }
           Intent.ACTION_SCREEN_OFF -> {
             handleScreenTurnedOff()
@@ -224,6 +229,17 @@ class BluetoothGuardService : Service() {
 
     when (intent?.action) {
       ACTION_STOP_ALARM -> stopActiveAlarm()
+      ACTION_USER_USING_PHONE -> {
+        val active = AlarmStateHolder.state.value.activeAlarm
+        if (
+          active.isRinging &&
+            !currentSettings.alertWhenUnlocked &&
+            powerManager.isInteractive &&
+            !keyguardManager.isDeviceLocked
+        ) {
+          stopAlarmFromIntentionalUse(active.deviceName, active.deviceAddress)
+        }
+      }
       ACTION_SNOOZE_ALARM -> {
         serviceScope.launch {
           stopActiveAlarm()
@@ -264,6 +280,8 @@ class BluetoothGuardService : Service() {
   override fun onDestroy() {
     snoozeExpiryJob?.cancel()
     snoozeExpiryJob = null
+    activeAlarmWatcherJob?.cancel()
+    activeAlarmWatcherJob = null
     unregisterReceiversSafely()
     cancelAllPendingGrace()
     alarmPlayer.release()
@@ -314,6 +332,7 @@ class BluetoothGuardService : Service() {
         addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
         addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
         addAction(Intent.ACTION_USER_PRESENT)
+        addAction(Intent.ACTION_SCREEN_ON)
         addAction(Intent.ACTION_SCREEN_OFF)
       }
     ContextCompat.registerReceiver(
@@ -459,7 +478,7 @@ class BluetoothGuardService : Service() {
       )
 
     return if (postReason == SuppressionReason.NONE) {
-      triggerAlarm(deviceName, address, postNow)
+      triggerAlarm(deviceName, address, postNow, triggeredBySleepIdle = isScreenIdle)
       SuppressionReason.NONE
     } else {
       AlarmStateHolder.setLastSuppressionReason(
@@ -649,12 +668,16 @@ class BluetoothGuardService : Service() {
   private fun handleDeviceUnlocked() {
     if (currentSettings.alertWhenUnlocked) return
     serviceScope.launch {
-      val covered =
+      var covered =
         if (currentSettings.pocketDetectionEnabled) {
           samplePocketCovered()
         } else {
           false
         }
+      if (covered && AlarmStateHolder.state.value.activeAlarm.isRinging) {
+        delay(350L)
+        covered = samplePocketCovered()
+      }
       if (covered) return@launch
       if (pendingGraceJobs.isNotEmpty()) {
         pendingGraceJobs.values.forEach { it.cancel() }
@@ -665,8 +688,10 @@ class BluetoothGuardService : Service() {
           "Phone unlocked — alert suppressed",
         )
       }
-      if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
-        stopActiveAlarm()
+      val active = AlarmStateHolder.state.value.activeAlarm
+      if (active.isRinging) {
+        stopAlarmFromIntentionalUse(active.deviceName, active.deviceAddress)
+        return@launch
       }
       if (currentSettings.effectiveStatus() == GuardStatus.ARMED) {
         AlarmStateHolder.state.value.connectedDevices.forEach { (address, name) ->
@@ -678,6 +703,43 @@ class BluetoothGuardService : Service() {
             startIdleScreenWatchdog(address, name)
           }
         }
+      }
+    }
+  }
+
+  private fun handleScreenTurnedOn() {
+    if (currentSettings.alertWhenUnlocked) return
+    val active = AlarmStateHolder.state.value.activeAlarm
+    if (!active.isRinging) return
+
+    serviceScope.launch {
+      delay(400L)
+      val currentActive = AlarmStateHolder.state.value.activeAlarm
+      if (!currentActive.isRinging || currentSettings.alertWhenUnlocked) return@launch
+      val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+      val isDisplayOn = display == null || display.state == Display.STATE_ON
+      val covered =
+        if (currentSettings.pocketDetectionEnabled) {
+          samplePocketCovered()
+        } else {
+          false
+        }
+      if (
+        GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+          alertWhenUnlocked = currentSettings.alertWhenUnlocked,
+          callSuppressionEnabled = currentSettings.callSuppressionEnabled,
+          pocketDetectionEnabled = currentSettings.pocketDetectionEnabled,
+          triggeredBySleepIdle = false,
+          isInteractive = powerManager.isInteractive,
+          isDeviceLocked = keyguardManager.isDeviceLocked,
+          isDisplayOn = isDisplayOn,
+          isPocketCovered = covered,
+          isMusicActive = audioManager.isMusicActive,
+          isCallActive = isCallAudioModeActive(),
+          explicitUnlockOrWakeEvent = true,
+        )
+      ) {
+        stopAlarmFromIntentionalUse(currentActive.deviceName, currentActive.deviceAddress)
       }
     }
   }
@@ -767,7 +829,12 @@ class BluetoothGuardService : Service() {
     }
   }
 
-  private fun triggerAlarm(deviceName: String, deviceAddress: String, nowMillis: Long) {
+  private fun triggerAlarm(
+    deviceName: String,
+    deviceAddress: String,
+    nowMillis: Long,
+    triggeredBySleepIdle: Boolean = false,
+  ) {
     lastAlarmTriggeredByAddress[deviceAddress] = nowMillis
     AlarmStateHolder.setLastSuppressionReason(SuppressionReason.NONE)
     AlarmStateHolder.setActiveAlarm(
@@ -790,13 +857,153 @@ class BluetoothGuardService : Service() {
         buildAlarmNotification(deviceName, nowMillis),
       )
     }
+    if (!currentSettings.alertWhenUnlocked) {
+      startActiveAlarmUsageWatcher(deviceName, deviceAddress, triggeredBySleepIdle)
+    }
   }
 
-  private fun stopActiveAlarm() {
+  private fun startActiveAlarmUsageWatcher(
+    deviceName: String,
+    deviceAddress: String,
+    triggeredBySleepIdle: Boolean,
+  ) {
+    activeAlarmWatcherJob?.cancel()
+    activeAlarmWatcherJob =
+      serviceScope.launch {
+        var baselineGravity = if (triggeredBySleepIdle) sampleAveragedGravity() else null
+        while (AlarmStateHolder.state.value.activeAlarm.isRinging) {
+          delay(750L)
+          if (!AlarmStateHolder.state.value.activeAlarm.isRinging) break
+          if (currentSettings.alertWhenUnlocked) continue
+
+          val isInteractive = powerManager.isInteractive
+          val isLocked = keyguardManager.isDeviceLocked
+          val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+          val isDisplayOn = display == null || display.state == Display.STATE_ON
+          val isUncoveredCheckNeeded =
+            isInteractive && !isLocked && isDisplayOn && currentSettings.pocketDetectionEnabled
+          val isPocketCovered = if (isUncoveredCheckNeeded) samplePocketCovered() else false
+
+          val phonePickedUpOrTilted =
+            if (triggeredBySleepIdle && isInteractive && !isLocked && isDisplayOn && !isPocketCovered) {
+              val currentGravity = sampleAveragedGravity()
+              if (baselineGravity == null) {
+                baselineGravity = currentGravity
+                false
+              } else if (currentGravity != null) {
+                val base = baselineGravity!!
+                val dot =
+                  (base.x * currentGravity.x + base.y * currentGravity.y + base.z * currentGravity.z)
+                    .coerceIn(-1f, 1f)
+                dot < 0.927f // > ~22 degrees tilt / pickup from resting position
+              } else {
+                false
+              }
+            } else {
+              false
+            }
+
+          if (
+            GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+              alertWhenUnlocked = currentSettings.alertWhenUnlocked,
+              callSuppressionEnabled = currentSettings.callSuppressionEnabled,
+              pocketDetectionEnabled = currentSettings.pocketDetectionEnabled,
+              triggeredBySleepIdle = triggeredBySleepIdle,
+              isInteractive = isInteractive,
+              isDeviceLocked = isLocked,
+              isDisplayOn = isDisplayOn,
+              isPocketCovered = isPocketCovered,
+              isMusicActive = audioManager.isMusicActive,
+              isCallActive = isCallAudioModeActive(),
+              phonePickedUpOrTilted = phonePickedUpOrTilted,
+            )
+          ) {
+            stopAlarmFromIntentionalUse(deviceName, deviceAddress)
+            break
+          }
+        }
+      }
+  }
+
+  private fun stopAlarmFromIntentionalUse(deviceName: String, deviceAddress: String) {
+    stopActiveAlarm("Alarm stopped — phone in intentional use ($deviceName)")
+    AlarmStateHolder.setLastSuppressionReason(
+      SuppressionReason.PHONE_IN_ACTIVE_USE,
+      "Stopped: phone intentionally in use ($deviceName)",
+    )
+    if (
+      currentSettings.effectiveStatus() == GuardStatus.ARMED &&
+        AlarmStateHolder.state.value.connectedDevices.containsKey(deviceAddress) &&
+        GuardRuleEvaluator.isDeviceWatched(deviceAddress, currentSettings) &&
+        !pendingGraceJobs.containsKey(deviceAddress) &&
+        !idleWatchdogJobs.containsKey(deviceAddress)
+    ) {
+      startIdleScreenWatchdog(deviceAddress, deviceName)
+    }
+  }
+
+  private fun stopActiveAlarm(statusMessage: String = "Alarm stopped — monitoring active") {
+    activeAlarmWatcherJob?.cancel()
+    activeAlarmWatcherJob = null
     alarmPlayer.stop()
     notificationManager.cancel(ALARM_NOTIFICATION_ID)
-    AlarmStateHolder.clearActiveAlarm()
+    AlarmStateHolder.clearActiveAlarm(statusMessage)
     releaseWakeLockIfIdle()
+  }
+
+  private fun isCallAudioModeActive(): Boolean {
+    val audioMode = audioManager.mode
+    return audioMode == AudioManager.MODE_IN_CALL ||
+      audioMode == AudioManager.MODE_IN_COMMUNICATION
+  }
+
+  private data class GravityVector(val x: Float, val y: Float, val z: Float)
+
+  private suspend fun sampleAveragedGravity(): GravityVector? {
+    val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return null
+    return withTimeoutOrNull(380L) {
+      suspendCancellableCoroutine { cont ->
+        var sumX = 0f
+        var sumY = 0f
+        var sumZ = 0f
+        var count = 0
+        val listener =
+          object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+              sumX += event.values.getOrElse(0) { 0f }
+              sumY += event.values.getOrElse(1) { 0f }
+              sumZ += event.values.getOrElse(2) { 0f }
+              count++
+              if (count >= 10) {
+                sensorManager.unregisterListener(this)
+                val inv = 1f / count
+                val x = sumX * inv
+                val y = sumY * inv
+                val z = sumZ * inv
+                val norm = kotlin.math.sqrt(x * x + y * y + z * z)
+                if (cont.isActive) {
+                  if (norm > 1f) {
+                    cont.resume(GravityVector(x / norm, y / norm, z / norm))
+                  } else {
+                    cont.resume(null)
+                  }
+                }
+              }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+          }
+        val registered =
+          runCatching {
+            sensorManager.registerListener(listener, accel, SensorManager.SENSOR_DELAY_GAME)
+          }.getOrDefault(false)
+        if (!registered) {
+          if (cont.isActive) cont.resume(null)
+        } else {
+          cont.invokeOnCancellation { runCatching { sensorManager.unregisterListener(listener) } }
+        }
+      }
+    }
   }
 
   private fun cancelAllPendingGrace() {

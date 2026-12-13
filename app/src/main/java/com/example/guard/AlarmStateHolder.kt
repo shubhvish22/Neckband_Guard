@@ -109,11 +109,11 @@ object AlarmStateHolder {
     }
   }
 
-  fun clearActiveAlarm() {
+  fun clearActiveAlarm(statusMessage: String = "Alarm stopped — monitoring active") {
     _state.update {
       it.copy(
         activeAlarm = ActiveAlarmState(),
-        liveStatusMessage = "Alarm stopped — monitoring active",
+        liveStatusMessage = statusMessage,
         lastStatusUpdatedMillis = System.currentTimeMillis(),
       )
     }

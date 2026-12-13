@@ -242,4 +242,127 @@ class GuardRuleEvaluatorTest {
       )
     assertEquals(SuppressionReason.NONE, sleepIdleReason)
   }
+
+  @Test
+  fun `auto stops active alarm when unlocked uncovered phone is used or pulled from pocket`() {
+    assertTrue(
+      GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+        alertWhenUnlocked = false,
+        callSuppressionEnabled = true,
+        pocketDetectionEnabled = true,
+        triggeredBySleepIdle = false,
+        isInteractive = true,
+        isDeviceLocked = false,
+        isDisplayOn = true,
+        isPocketCovered = false,
+        isMusicActive = false,
+        isCallActive = false,
+        explicitUnlockOrWakeEvent = true,
+      )
+    )
+
+    // Still locked -> keep ringing
+    assertFalse(
+      GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+        alertWhenUnlocked = false,
+        callSuppressionEnabled = true,
+        pocketDetectionEnabled = true,
+        triggeredBySleepIdle = false,
+        isInteractive = true,
+        isDeviceLocked = true,
+        isDisplayOn = true,
+        isPocketCovered = false,
+        isMusicActive = false,
+        isCallActive = false,
+        explicitUnlockOrWakeEvent = true,
+      )
+    )
+
+    // Still inside pocket -> keep ringing
+    assertFalse(
+      GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+        alertWhenUnlocked = false,
+        callSuppressionEnabled = true,
+        pocketDetectionEnabled = true,
+        triggeredBySleepIdle = false,
+        isInteractive = true,
+        isDeviceLocked = false,
+        isDisplayOn = true,
+        isPocketCovered = true,
+        isMusicActive = false,
+        isCallActive = false,
+      )
+    )
+  }
+
+  @Test
+  fun `sleep alarm stays ringing until user picks up phone or starts media or wakes screen`() {
+    // Resting on bed right after sleep alarm fires -> must NOT immediately stop itself
+    assertFalse(
+      GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+        alertWhenUnlocked = false,
+        callSuppressionEnabled = true,
+        pocketDetectionEnabled = true,
+        triggeredBySleepIdle = true,
+        isInteractive = true,
+        isDeviceLocked = false,
+        isDisplayOn = true,
+        isPocketCovered = false,
+        isMusicActive = false,
+        isCallActive = false,
+        phonePickedUpOrTilted = false,
+      )
+    )
+
+    // User picks up / tilts phone -> stop alarm
+    assertTrue(
+      GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+        alertWhenUnlocked = false,
+        callSuppressionEnabled = true,
+        pocketDetectionEnabled = true,
+        triggeredBySleepIdle = true,
+        isInteractive = true,
+        isDeviceLocked = false,
+        isDisplayOn = true,
+        isPocketCovered = false,
+        isMusicActive = false,
+        isCallActive = false,
+        phonePickedUpOrTilted = true,
+      )
+    )
+
+    // User starts playing media -> stop alarm
+    assertTrue(
+      GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+        alertWhenUnlocked = false,
+        callSuppressionEnabled = true,
+        pocketDetectionEnabled = true,
+        triggeredBySleepIdle = true,
+        isInteractive = true,
+        isDeviceLocked = false,
+        isDisplayOn = true,
+        isPocketCovered = false,
+        isMusicActive = true,
+        isCallActive = false,
+      )
+    )
+
+    // alertWhenUnlocked enabled -> never auto-stop for intentional use
+    assertFalse(
+      GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+        alertWhenUnlocked = true,
+        callSuppressionEnabled = true,
+        pocketDetectionEnabled = true,
+        triggeredBySleepIdle = false,
+        isInteractive = true,
+        isDeviceLocked = false,
+        isDisplayOn = true,
+        isPocketCovered = false,
+        isMusicActive = true,
+        isCallActive = true,
+        phonePickedUpOrTilted = true,
+        explicitUnlockOrWakeEvent = true,
+      )
+    )
+  }
 }

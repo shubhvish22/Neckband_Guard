@@ -62,6 +62,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.bluetooth.BluetoothMonitorHelper
+import com.example.guard.AlarmStateHolder
+import com.example.service.BluetoothGuardService
 import com.example.ui.BluetoothGuardViewModel
 import com.example.ui.components.ActiveAlarmBanner
 import com.example.ui.screens.AboutScreen
@@ -122,6 +125,16 @@ class MainActivity : ComponentActivity() {
       BluetoothGuardTheme {
         BluetoothGuardApp()
       }
+    }
+  }
+
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
+      BluetoothMonitorHelper.sendServiceAction(
+        this,
+        BluetoothGuardService.ACTION_USER_USING_PHONE,
+      )
     }
   }
 }
