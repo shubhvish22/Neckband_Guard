@@ -8,7 +8,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,10 +32,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -49,6 +49,7 @@ import com.example.guard.ActiveAlarmState
 import com.example.ui.theme.LocalGuardColors
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ActiveAlarmBanner(
@@ -59,13 +60,21 @@ fun ActiveAlarmBanner(
 ) {
   val guardColors = LocalGuardColors.current
   val pulseTransition = rememberInfiniteTransition(label = "alarm_pulse")
-  val pulseAlpha by
+  val pulseAlphaState =
     pulseTransition.animateFloat(
       initialValue = 0.28f,
       targetValue = 0.72f,
       animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
       label = "pulse_alpha",
     )
+  val formattedTime =
+    remember(activeAlarm.triggeredAtMillis) {
+      if (activeAlarm.triggeredAtMillis > 0L) {
+        DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(activeAlarm.triggeredAtMillis))
+      } else {
+        "Just now"
+      }
+    }
 
   Card(
     modifier = modifier.fillMaxWidth().testTag("active_alarm_banner"),
@@ -82,7 +91,9 @@ fun ActiveAlarmBanner(
           modifier =
             Modifier.size(44.dp)
               .clip(CircleShape)
-              .background(guardColors.alarmAccent.copy(alpha = pulseAlpha)),
+              .drawBehind {
+                drawCircle(color = guardColors.alarmAccent.copy(alpha = pulseAlphaState.value))
+              },
           contentAlignment = Alignment.Center,
         ) {
           Icon(
@@ -95,25 +106,18 @@ fun ActiveAlarmBanner(
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "ACCIDENTAL CONNECTION ALERT",
+            text = "BLUETOOTH CONNECTED BY MISTAKE",
             style = MaterialTheme.typography.labelMedium,
             color = guardColors.alarmAccent,
             fontWeight = FontWeight.Bold,
           )
           Text(
-            text = activeAlarm.deviceName.ifBlank { "Bluetooth Device" },
+            text = activeAlarm.deviceName.ifBlank { "Bluetooth Headphones" },
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onErrorContainer,
           )
-          val timeStr =
-            if (activeAlarm.triggeredAtMillis > 0L) {
-              DateFormat.getTimeInstance(DateFormat.MEDIUM)
-                .format(Date(activeAlarm.triggeredAtMillis))
-            } else {
-              "Just now"
-            }
           Text(
-            text = "Connected at $timeStr • ${activeAlarm.deviceAddress}",
+            text = "Connected at $formattedTime",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
           )
@@ -176,27 +180,38 @@ fun GuardRadarBackdrop(
       else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
     }
 
-  val animatedColor by
+  val animatedColorState =
     animateColorAsState(
       targetValue = targetColor,
       animationSpec = tween(400),
       label = "radar_color",
     )
 
-  val infiniteTransition = rememberInfiniteTransition(label = "radar_rings")
-  val sweepProgress by
-    infiniteTransition.animateFloat(
-      initialValue = 0f,
-      targetValue = 1f,
-      animationSpec =
-        infiniteRepeatable(
-          animation = tween(durationMillis = if (isAlarmRinging) 1100 else 2800, easing = FastOutSlowInEasing),
-          repeatMode = RepeatMode.Restart,
-        ),
-      label = "sweep",
-    )
+  val animateRings = isAlarmRinging || status != GuardStatus.DISARMED
+  val sweepProgressState =
+    if (animateRings) {
+      val infiniteTransition = rememberInfiniteTransition(label = "radar_rings")
+      infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec =
+          infiniteRepeatable(
+            animation =
+              tween(
+                durationMillis = if (isAlarmRinging) 1100 else 2800,
+                easing = FastOutSlowInEasing,
+              ),
+            repeatMode = RepeatMode.Restart,
+          ),
+        label = "sweep",
+      )
+    } else {
+      null
+    }
 
   Canvas(modifier = modifier) {
+    val animatedColor = animatedColorState.value
+    val sweepProgress = sweepProgressState?.value ?: 0f
     val center = Offset(size.width * 0.84f, size.height * 0.48f)
     val maxRadius = size.minDimension * 0.85f
 
@@ -216,7 +231,7 @@ fun GuardRadarBackdrop(
       val phase = ((sweepProgress + i / ringCount.toFloat()) % 1f)
       val radius = maxRadius * (0.25f + phase * 0.75f)
       val alpha =
-        if (status == GuardStatus.DISARMED && !isAlarmRinging) {
+        if (!animateRings) {
           0.08f * (1f - phase)
         } else {
           0.35f * (1f - phase)
@@ -237,9 +252,9 @@ fun formatDurationMillis(millis: Long): String {
   val minutes = (totalSeconds % 3600L) / 60L
   val seconds = totalSeconds % 60L
   return if (hours > 0L) {
-    String.format("%02d:%02d:%02d", hours, minutes, seconds)
+    String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
   } else {
-    String.format("%02d:%02d", minutes, seconds)
+    String.format(Locale.US, "%02d:%02d", minutes, seconds)
   }
 }
 
@@ -254,5 +269,5 @@ fun formatTimeOfDay(totalMinutes: Int): String {
       hour24 > 12 -> hour24 - 12
       else -> hour24
     }
-  return String.format("%d:%02d %s", hour12, minute, amPm)
+  return String.format(Locale.US, "%d:%02d %s", hour12, minute, amPm)
 }

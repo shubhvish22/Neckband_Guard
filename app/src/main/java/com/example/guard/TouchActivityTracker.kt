@@ -70,6 +70,9 @@ class TouchActivityTracker {
   }
 
   @Synchronized
+  fun lastIntentionalUseTimestamp(): Long = lastIntentionalUseMillis
+
+  @Synchronized
   fun reset() {
     recentTapMillis.clear()
     lastIntentionalUseMillis = 0L

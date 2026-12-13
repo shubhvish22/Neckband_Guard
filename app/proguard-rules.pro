@@ -1,21 +1,40 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# R8 / ProGuard optimization & hardening rules for Bluetooth Guard
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve minimal source line info for readable crash reports without exposing file paths
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep manifest-declared entry points
+-keep class com.example.MainActivity { *; }
+-keep class com.example.service.BluetoothGuardService { *; }
+-keep class com.example.service.BluetoothGuardTileService { *; }
+-keep class com.example.receiver.BootReceiver { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep AndroidX DataStore Preferences & Protobuf lite structures
+-keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
+    <fields>;
+}
+-keep class androidx.datastore.preferences.** { *; }
+-keep class androidx.datastore.core.** { *; }
+
+# Keep Jetpack Compose stability & runtime entrypoints
+-keepclassmembers class androidx.compose.runtime.** { *; }
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault
+
+# Keep Kotlin Coroutines & service dispatchers
+-keepnames class kotlinx.coroutines.android.AndroidDispatcherFactory
+-keepnames class kotlinx.coroutines.android.AndroidExceptionPreHandler
+-dontwarn kotlinx.coroutines.flow.**
+
+# Keep BluetoothDevice.isConnected() reflective check used as a secondary fallback
+-keepclassmembers class android.bluetooth.BluetoothDevice {
+    public boolean isConnected();
+}
+
+# Strip verbose and debug logging calls in release builds
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

@@ -1,5 +1,7 @@
 package com.example.data
 
+import androidx.compose.runtime.Immutable
+
 enum class WatchMode {
   ALL_PAIRED,
   SPECIFIC_DEVICES,
@@ -17,6 +19,7 @@ enum class GuardStatus {
   SNOOZED,
 }
 
+@Immutable
 data class AppSettings(
   val isGuardArmed: Boolean = false,
   val snoozeUntilMillis: Long = 0L,

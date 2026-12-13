@@ -95,7 +95,7 @@ private sealed class GuardDestination(
   data object Dashboard :
     GuardDestination(
       route = "dashboard",
-      label = "Guard",
+      label = "Home",
       selectedIcon = Icons.Filled.Shield,
       unselectedIcon = Icons.Outlined.Shield,
       testTag = "nav_dashboard",
@@ -113,7 +113,7 @@ private sealed class GuardDestination(
   data object Rules :
     GuardDestination(
       route = "rules",
-      label = "Rules",
+      label = "Settings",
       selectedIcon = Icons.Filled.Tune,
       unselectedIcon = Icons.Outlined.Tune,
       testTag = "nav_rules",
@@ -165,19 +165,23 @@ fun BluetoothGuardApp(
   val coroutineScope = rememberCoroutineScope()
   var suppressTouchReportUntilMillis by remember { mutableLongStateOf(0L) }
 
-  val destinations = listOf(
-    GuardDestination.Dashboard,
-    GuardDestination.Devices,
-    GuardDestination.Rules,
-    GuardDestination.About,
-  )
+  val destinations = remember {
+    listOf(
+      GuardDestination.Dashboard,
+      GuardDestination.Devices,
+      GuardDestination.Rules,
+      GuardDestination.About,
+    )
+  }
 
-  val permissionsToRequest = buildList {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      add(Manifest.permission.BLUETOOTH_CONNECT)
-    }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      add(Manifest.permission.POST_NOTIFICATIONS)
+  val permissionsToRequest = remember {
+    buildList {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+      }
     }
   }
 
@@ -205,21 +209,27 @@ fun BluetoothGuardApp(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  val requestRuntimePermissions: () -> Unit = {
-    if (permissionsToRequest.isNotEmpty()) {
-      permissionLauncher.launch(permissionsToRequest.toTypedArray())
-    } else {
-      viewModel.refreshEnvironment()
+  val requestRuntimePermissions: () -> Unit =
+    remember(permissionsToRequest, permissionLauncher, viewModel) {
+      {
+        if (permissionsToRequest.isNotEmpty()) {
+          permissionLauncher.launch(permissionsToRequest.toTypedArray())
+        } else {
+          viewModel.refreshEnvironment()
+        }
+      }
     }
-  }
 
-  val navigateTo: (String) -> Unit = { route ->
-    navController.navigate(route) {
-      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-      launchSingleTop = true
-      restoreState = true
+  val navigateTo: (String) -> Unit =
+    remember(navController) {
+      { route ->
+        navController.navigate(route) {
+          popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+          launchSingleTop = true
+          restoreState = true
+        }
+      }
     }
-  }
 
   BoxWithConstraints(
     modifier =

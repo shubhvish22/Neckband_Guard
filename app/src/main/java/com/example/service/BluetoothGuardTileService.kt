@@ -57,8 +57,8 @@ class BluetoothGuardTileService : TileService() {
         } else {
           val reason =
             when {
-              !BluetoothMonitorHelper.hasAllGuardPermissions(applicationContext) -> "Needs permission"
-              !BluetoothMonitorHelper.isBluetoothEnabled(applicationContext) -> "Bluetooth is off"
+              !BluetoothMonitorHelper.hasAllGuardPermissions(applicationContext) -> "Tap to allow"
+              !BluetoothMonitorHelper.isBluetoothEnabled(applicationContext) -> "Bluetooth off"
               else -> "Setup needed"
             }
           applyTileVisuals(armed = false, snoozed = false, subtitleOverride = reason)
@@ -88,19 +88,21 @@ class BluetoothGuardTileService : TileService() {
 
   private fun applyTileVisuals(armed: Boolean, snoozed: Boolean, subtitleOverride: String?) {
     val tile = qsTile ?: return
-    tile.icon = Icon.createWithResource(this, R.drawable.ic_tile_shield)
-    tile.label = getString(R.string.tile_label)
-    tile.state = if (armed) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      tile.subtitle =
-        subtitleOverride
-          ?: when {
-            !armed -> "Disarmed"
-            snoozed -> "Snoozed"
-            else -> "Armed"
-          }
+    runCatching {
+      tile.icon = Icon.createWithResource(this, R.drawable.ic_tile_shield)
+      tile.label = getString(R.string.tile_label)
+      tile.state = if (armed) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        tile.subtitle =
+          subtitleOverride
+            ?: when {
+              !armed -> "Off"
+              snoozed -> "Paused"
+              else -> "On"
+            }
+      }
+      tile.updateTile()
     }
-    tile.updateTile()
   }
 
   @SuppressLint("StartActivityAndCollapseDeprecated")
@@ -109,17 +111,19 @@ class BluetoothGuardTileService : TileService() {
       Intent(this, MainActivity::class.java).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
       }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      val pendingIntent =
-        PendingIntent.getActivity(
-          this,
-          30,
-          intent,
-          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-      startActivityAndCollapse(pendingIntent)
-    } else {
-      @Suppress("DEPRECATION") startActivityAndCollapse(intent)
+    runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val pendingIntent =
+          PendingIntent.getActivity(
+            this,
+            30,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+        startActivityAndCollapse(pendingIntent)
+      } else {
+        @Suppress("DEPRECATION") startActivityAndCollapse(intent)
+      }
     }
   }
 }

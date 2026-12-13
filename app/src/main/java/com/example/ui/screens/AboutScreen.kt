@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -39,9 +41,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+
+private const val CREATOR_GITHUB_URL = "https://github.com/shubhvish22"
+private const val REPOSITORY_GITHUB_URL = "https://github.com/shubhvish22/Neckband_Guard"
 
 @Composable
 fun AboutScreen(modifier: Modifier = Modifier) {
@@ -72,7 +78,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.headlineSmall,
           )
-          Spacer(modifier = Modifier.height(4.dp))
+          Spacer(modifier = Modifier.height(6.dp))
           Surface(
             shape = MaterialTheme.shapes.small,
             color = MaterialTheme.colorScheme.primaryContainer,
@@ -87,9 +93,10 @@ fun AboutScreen(modifier: Modifier = Modifier) {
           Spacer(modifier = Modifier.height(12.dp))
           Text(
             text =
-              "Built to prevent accidental battery drain, missed audio, and surprise volume blasts when magnetic neckband earbuds pull apart in a pocket or backpack while your phone is locked.",
+              "Helps stop your neckband or wireless earbuds from draining battery or playing loud sound if they connect by mistake in your pocket, bag, or while you fall asleep.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
           )
         }
       }
@@ -126,7 +133,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
                 modifier = Modifier.testTag("creator_name_text"),
               )
               Text(
-                text = "Independent Android Developer",
+                text = "App Creator · @shubhvish22",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -135,7 +142,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
 
           Text(
             text =
-              "If Bluetooth Guard saved your neckband battery or caught an unexpected connection, optional support helps fund ongoing Android compatibility updates.",
+              "Bluetooth Guard is free, open-source, and has zero ads. Visit GitHub to share feedback or check for updates.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -147,7 +154,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
             FilledTonalButton(
               onClick = {
                 val intent =
-                  Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/sponsors"))
+                  Intent(Intent.ACTION_VIEW, Uri.parse(CREATOR_GITHUB_URL))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(intent) }
               },
@@ -159,17 +166,17 @@ fun AboutScreen(modifier: Modifier = Modifier) {
                 modifier = Modifier.size(18.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Support Creator")
+              Text("Creator")
             }
 
             FilledTonalButton(
               onClick = {
                 val intent =
-                  Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com"))
+                  Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY_GITHUB_URL))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(intent) }
               },
-              modifier = Modifier.weight(1f).height(48.dp),
+              modifier = Modifier.weight(1f).height(48.dp).testTag("source_code_button"),
             ) {
               Icon(
                 imageVector = Icons.Filled.Code,
@@ -177,7 +184,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
                 modifier = Modifier.size(18.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Source Info")
+              Text("GitHub")
             }
           }
         }
@@ -191,20 +198,34 @@ fun AboutScreen(modifier: Modifier = Modifier) {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
       ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          Text("How Detection & Privacy Work", style = MaterialTheme.typography.titleMedium)
+          Text("How It Works & Your Privacy", style = MaterialTheme.typography.titleMedium)
 
           InfoPointRow(
             icon = Icons.Filled.Shield,
-            title = "Smart Multi-Signal Guard",
+            title = "Catches Pocket & Sleep Mistakes",
             description =
-              "Combines watched MAC rules, lock/screen state, active call detection, grace delay, profile deduplication, and Quiet Hours before sounding an alarm.",
+              "Checks if your phone is locked, covered in a pocket, or left sitting idle before ringing—and stays quiet during calls, music, or Quiet Hours.",
+          )
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+          InfoPointRow(
+            icon = Icons.Filled.TouchApp,
+            title = "Ignores Accidental Bumps",
+            description =
+              "Tells real scrolling or tapping apart from quick accidental taps and pocket bumps—without using motion sensors.",
+          )
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+          InfoPointRow(
+            icon = Icons.Filled.BatteryChargingFull,
+            title = "Easy on Your Battery",
+            description =
+              "Waits quietly for Bluetooth signals instead of constantly checking in the background, so your phone battery stays healthy.",
           )
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
           InfoPointRow(
             icon = Icons.Filled.Lock,
-            title = "100% On-Device & Private",
+            title = "100% Private on Your Phone",
             description =
-              "No analytics, no ads, and no internet permission. All device rules and timers stay locally in Jetpack DataStore.",
+              "No ads, no tracking, no sign-in, and no internet access. Your device list and optional app-usage checks never leave your phone.",
           )
         }
       }

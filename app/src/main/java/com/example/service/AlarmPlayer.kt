@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.content.ContentResolver
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
@@ -21,14 +22,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class AlarmPlayer(private val context: Context) {
+class AlarmPlayer(context: Context) {
 
-  private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private val appContext = context.applicationContext
+  private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
   private var mediaPlayer: MediaPlayer? = null
   private var textToSpeech: TextToSpeech? = null
@@ -61,7 +64,10 @@ class AlarmPlayer(private val context: Context) {
     when (settings.alarmToneMode) {
       AlarmToneMode.DEFAULT_ALARM -> startMediaLoop(resolveDefaultAlarmUri())
       AlarmToneMode.CUSTOM_AUDIO -> {
-        val customUri = settings.customAudioUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val customUri =
+          settings.customAudioUri
+            ?.let { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
+            ?.takeIf { uri -> uri.scheme == ContentResolver.SCHEME_CONTENT }
         if (customUri != null) {
           val started = startMediaLoop(customUri)
           if (!started) {
@@ -91,16 +97,19 @@ class AlarmPlayer(private val context: Context) {
     ttsJob?.cancel()
     ttsJob = null
 
-    runCatching {
-      mediaPlayer?.let { player ->
+    val player = mediaPlayer
+    mediaPlayer = null
+    if (player != null) {
+      try {
         if (player.isPlaying) {
           player.stop()
         }
-        player.reset()
-        player.release()
+      } catch (_: IllegalStateException) {
+      } finally {
+        runCatching { player.reset() }
+        runCatching { player.release() }
       }
     }
-    mediaPlayer = null
 
     runCatching { textToSpeech?.stop() }
     stopVibration()
@@ -109,15 +118,22 @@ class AlarmPlayer(private val context: Context) {
 
   fun release() {
     stop()
-    runCatching {
-      textToSpeech?.shutdown()
-      textToSpeech = null
+    val tts = textToSpeech
+    textToSpeech = null
+    if (tts != null) {
+      try {
+        tts.setOnUtteranceProgressListener(null)
+        tts.stop()
+        tts.shutdown()
+      } catch (_: Exception) {
+      }
     }
+    scope.cancel()
   }
 
   private fun applyVolumeOverrideIfEnabled(settings: AppSettings) {
     if (!settings.volumeOverrideEnabled) return
-    runCatching {
+    try {
       val current = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
       val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
       if (max > 0) {
@@ -125,13 +141,19 @@ class AlarmPlayer(private val context: Context) {
         val target = ((max * settings.volumeOverridePercent) / 100f).roundToInt().coerceIn(1, max)
         audioManager.setStreamVolume(AudioManager.STREAM_ALARM, target, 0)
       }
+    } catch (_: SecurityException) {
+    } catch (_: Exception) {
     }
   }
 
   private fun restoreAlarmVolume() {
     val previous = savedAlarmVolume ?: return
     savedAlarmVolume = null
-    runCatching { audioManager.setStreamVolume(AudioManager.STREAM_ALARM, previous, 0) }
+    try {
+      audioManager.setStreamVolume(AudioManager.STREAM_ALARM, previous, 0)
+    } catch (_: SecurityException) {
+    } catch (_: Exception) {
+    }
   }
 
   private fun resolveDefaultAlarmUri(): Uri {
@@ -141,22 +163,41 @@ class AlarmPlayer(private val context: Context) {
   }
 
   private fun startMediaLoop(uri: Uri): Boolean {
-    return runCatching {
-      val player =
+    var createdPlayer: MediaPlayer? = null
+    return try {
+      createdPlayer =
         MediaPlayer().apply {
           setAudioAttributes(alarmAttributes)
-          setDataSource(context, uri)
+          setDataSource(appContext, uri)
           isLooping = true
+          setOnErrorListener { mp, _, _ ->
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+            if (mediaPlayer === mp) {
+              mediaPlayer = null
+            }
+            if (isPlaying) {
+              val fallback = resolveDefaultAlarmUri()
+              if (fallback != uri) {
+                startMediaLoop(fallback)
+              }
+            }
+            true
+          }
           prepare()
           start()
         }
-      mediaPlayer = player
+      mediaPlayer = createdPlayer
       true
-    }.getOrElse { false }
+    } catch (_: Exception) {
+      runCatching { createdPlayer?.reset() }
+      runCatching { createdPlayer?.release() }
+      false
+    }
   }
 
   private fun startVoiceAlertLoop(deviceName: String) {
-    val cleanDevice = deviceName.ifBlank { "Bluetooth device" }
+    val cleanDevice = deviceName.ifBlank { "Bluetooth device" }.take(64)
     val message = "Alert! $cleanDevice just connected while your phone was locked."
 
     val existingTts = textToSpeech
@@ -167,8 +208,12 @@ class AlarmPlayer(private val context: Context) {
 
     var ttsRef: TextToSpeech? = null
     ttsRef =
-      TextToSpeech(context.applicationContext) { status ->
-        if (!isPlaying) return@TextToSpeech
+      TextToSpeech(appContext) { status ->
+        if (!isPlaying) {
+          runCatching { ttsRef?.shutdown() }
+          if (textToSpeech === ttsRef) textToSpeech = null
+          return@TextToSpeech
+        }
         if (status == TextToSpeech.SUCCESS) {
           ttsRef?.let { engine ->
             engine.language = Locale.getDefault()
@@ -176,6 +221,8 @@ class AlarmPlayer(private val context: Context) {
             speakRepeatedly(engine, message)
           }
         } else {
+          runCatching { ttsRef?.shutdown() }
+          if (textToSpeech === ttsRef) textToSpeech = null
           startMediaLoop(resolveDefaultAlarmUri())
         }
       }
@@ -213,10 +260,10 @@ class AlarmPlayer(private val context: Context) {
   @Suppress("DEPRECATION")
   private fun getVibrator(): Vibrator? {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+      val manager = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
       manager?.defaultVibrator
     } else {
-      context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+      appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
   }
 

@@ -84,7 +84,7 @@ fun DevicesScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text("Watch Scope", style = MaterialTheme.typography.titleMedium)
+            Text("Which Devices Should Ring?", style = MaterialTheme.typography.titleMedium)
             IconButton(
               onClick = onRefreshDevices,
               modifier = Modifier.minimumInteractiveComponentSize().testTag("refresh_devices_button"),
@@ -99,9 +99,9 @@ fun DevicesScreen(
           Text(
             text =
               if (uiState.settings.watchMode == WatchMode.SPECIFIC_DEVICES) {
-                "Only devices marked Watched below will trigger the accidental connection alarm."
+                "Only devices marked Watch below will ring an alarm if they connect by mistake."
               } else {
-                "Every paired Bluetooth device will trigger the alarm unless marked Trusted / Ignored."
+                "Every paired Bluetooth device will ring unless you mark it Trusted."
               },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -116,7 +116,7 @@ fun DevicesScreen(
               shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
               modifier = Modifier.testTag("mode_specific_devices"),
             ) {
-              Text("Specific Devices")
+              Text("Only Selected")
             }
             SegmentedButton(
               selected = uiState.settings.watchMode == WatchMode.ALL_PAIRED,
@@ -124,7 +124,7 @@ fun DevicesScreen(
               shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
               modifier = Modifier.testTag("mode_all_paired"),
             ) {
-              Text("All Paired")
+              Text("All Devices")
             }
           }
         }
@@ -135,10 +135,10 @@ fun DevicesScreen(
       item {
         EmptyDeviceGateCard(
           icon = Icons.Filled.Security,
-          title = "Nearby Devices Permission Needed",
+          title = "Bluetooth Permission Needed",
           message =
-            "Bluetooth Guard needs Nearby Devices permission to list your paired neckband, earbuds, and audio accessories.",
-          buttonLabel = "Grant Permission",
+            "Bluetooth Guard needs Nearby Devices permission to see your paired neckband, earbuds, and speakers.",
+          buttonLabel = "Allow Permission",
           onClick = onRequestBluetoothPermission,
         )
       }
@@ -148,7 +148,7 @@ fun DevicesScreen(
           icon = Icons.Filled.BluetoothDisabled,
           title = "Bluetooth Is Turned Off",
           message =
-            "Enable Bluetooth to inspect paired devices and monitor accidental connections.",
+            "Turn on Bluetooth so we can show your headphones and watch for accidental connections.",
           buttonLabel = "Open Bluetooth Settings",
           onClick = {
             runCatching {
@@ -164,9 +164,9 @@ fun DevicesScreen(
       item {
         EmptyDeviceGateCard(
           icon = Icons.Filled.Headphones,
-          title = "No Paired Devices Found",
+          title = "No Paired Headphones Found",
           message =
-            "Pair your magnetic neckband or headphones in Android Bluetooth Settings, then return here and refresh.",
+            "Connect your neckband or headphones in your phone's Bluetooth Settings first, then come back and tap Refresh above.",
           buttonLabel = "Open Bluetooth Settings",
           onClick = {
             runCatching {
@@ -182,6 +182,18 @@ fun DevicesScreen(
       items(uiState.pairedDevices, key = { it.address }) { device ->
         val isWatched = device.address in uiState.settings.watchedAddresses
         val isIgnored = device.address in uiState.settings.ignoredAddresses
+        val onWatchedClick =
+          androidx.compose.runtime.remember(device.address, device.name, onMarkWatched) {
+            { onMarkWatched(device.address, device.name) }
+          }
+        val onNeutralClick =
+          androidx.compose.runtime.remember(device.address, device.name, onMarkNeutral) {
+            { onMarkNeutral(device.address, device.name) }
+          }
+        val onIgnoredClick =
+          androidx.compose.runtime.remember(device.address, device.name, onMarkIgnored) {
+            { onMarkIgnored(device.address, device.name) }
+          }
 
         DeviceRuleCard(
           device = device,
@@ -189,9 +201,9 @@ fun DevicesScreen(
           isIgnored = isIgnored,
           watchMode = uiState.settings.watchMode,
           armedColor = guardColors.armedAccent,
-          onSelectWatched = { onMarkWatched(device.address, device.name) },
-          onSelectNeutral = { onMarkNeutral(device.address, device.name) },
-          onSelectIgnored = { onMarkIgnored(device.address, device.name) },
+          onSelectWatched = onWatchedClick,
+          onSelectNeutral = onNeutralClick,
+          onSelectIgnored = onIgnoredClick,
         )
       }
     }
@@ -277,9 +289,9 @@ private fun DeviceRuleCard(
             Text(
               text =
                 when {
-                  isIgnored -> "Ignored"
-                  effectivelyMonitored -> "Monitored"
-                  else -> "Not Watched"
+                  isIgnored -> "Trusted"
+                  effectivelyMonitored -> "Watching"
+                  else -> "Off"
                 },
               style = MaterialTheme.typography.labelSmall,
               color =
@@ -331,7 +343,7 @@ private fun DeviceRuleCard(
         FilterChip(
           selected = !isWatched && !isIgnored,
           onClick = onSelectNeutral,
-          label = { Text("Default") },
+          label = { Text("Off") },
           modifier = Modifier.weight(1f).minimumInteractiveComponentSize(),
         )
 

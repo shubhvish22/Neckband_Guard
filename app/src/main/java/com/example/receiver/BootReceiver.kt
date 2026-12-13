@@ -9,30 +9,36 @@ import com.example.service.BluetoothGuardTileService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class BootReceiver : BroadcastReceiver() {
 
-  override fun onReceive(context: Context, intent: Intent) {
-    val action = intent.action ?: return
+  override fun onReceive(context: Context?, intent: Intent?) {
+    val safeContext = context ?: return
+    val action = intent?.action ?: return
     if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
       return
     }
 
     val pendingResult = goAsync()
-    val appContext = context.applicationContext
+    val appContext = safeContext.applicationContext
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     scope.launch {
       try {
-        val repo = SettingsRepository(appContext)
-        val settings = repo.getCurrentSettings()
-        if (settings.isGuardArmed && BluetoothMonitorHelper.canStartGuardService(appContext)) {
-          runCatching { BluetoothMonitorHelper.startGuardServiceIfReady(appContext) }
+        withTimeoutOrNull(8_000L) {
+          val repo = SettingsRepository(appContext)
+          val settings = repo.getCurrentSettings()
+          if (settings.isGuardArmed && BluetoothMonitorHelper.canStartGuardService(appContext)) {
+            BluetoothMonitorHelper.startGuardServiceIfReady(appContext)
+          }
+          BluetoothGuardTileService.requestTileSync(appContext)
         }
-        BluetoothGuardTileService.requestTileSync(appContext)
       } finally {
-        pendingResult.finish()
+        runCatching { pendingResult.finish() }
+        scope.cancel()
       }
     }
   }

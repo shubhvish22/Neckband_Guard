@@ -57,25 +57,32 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.bluetooth.BluetoothMonitorHelper
 import com.example.data.GuardStatus
 import com.example.data.WatchMode
+import com.example.guard.IdleWatchdogState
+import com.example.guard.PendingGraceState
 import com.example.guard.SuppressionReason
 import com.example.ui.BluetoothGuardUiState
 import com.example.ui.components.GuardRadarBackdrop
@@ -83,6 +90,7 @@ import com.example.ui.components.formatDurationMillis
 import com.example.ui.theme.LocalGuardColors
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.delay
 
 @Composable
 fun DashboardScreen(
@@ -143,10 +151,10 @@ fun DashboardScreen(
       val status = uiState.guardStatus
       val statusLabel =
         when {
-          uiState.activeAlarm.isRinging -> "ALARM TRIGGERED"
-          status == GuardStatus.ARMED -> "GUARD ARMED"
-          status == GuardStatus.SNOOZED -> "SNOOZED"
-          else -> "DISARMED"
+          uiState.activeAlarm.isRinging -> "ALARM RINGING"
+          status == GuardStatus.ARMED -> "PROTECTION ON"
+          status == GuardStatus.SNOOZED -> "PAUSED"
+          else -> "TURNED OFF"
         }
       val statusColor =
         when {
@@ -158,12 +166,11 @@ fun DashboardScreen(
       val statusSubtitle =
         when {
           uiState.activeAlarm.isRinging ->
-            "Accidental connection detected on ${uiState.activeAlarm.deviceName}."
+            "${uiState.activeAlarm.deviceName} connected by mistake."
           status == GuardStatus.ARMED ->
-            "Monitoring Bluetooth connections whenever your phone is locked or screen is off."
-          status == GuardStatus.SNOOZED ->
-            "Alerts paused. Guard resumes automatically in ${formatDurationMillis(uiState.remainingSnoozeMillis)}."
-          else -> "Toggle Guard ON to catch accidental neckband wake-ups in your pocket or bag."
+            "Watching for accidental Bluetooth connections while your phone is locked, off, or idle."
+          status == GuardStatus.SNOOZED -> null
+          else -> "Turn this switch ON so an alarm rings if your neckband or earbuds connect by mistake."
         }
 
       Card(
@@ -224,94 +231,53 @@ fun DashboardScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Text(
-              text =
-                when (status) {
-                  GuardStatus.ARMED -> "Pocket & Bag Shield Active"
-                  GuardStatus.SNOOZED ->
-                    "Paused • ${formatDurationMillis(uiState.remainingSnoozeMillis)}"
-                  GuardStatus.DISARMED -> "Protection Standing By"
-                },
-              style = MaterialTheme.typography.headlineSmall,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
+            if (status == GuardStatus.SNOOZED) {
+              SnoozeCountdownText(
+                snoozeUntilMillis = uiState.settings.snoozeUntilMillis,
+                prefix = "Paused • ",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            } else {
+              Text(
+                text =
+                  when (status) {
+                    GuardStatus.ARMED -> "Your Earbuds Are Protected"
+                    GuardStatus.DISARMED -> "Protection Is Off"
+                    GuardStatus.SNOOZED -> ""
+                  },
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            Text(
-              text = statusSubtitle,
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (status == GuardStatus.SNOOZED) {
+              SnoozeCountdownText(
+                snoozeUntilMillis = uiState.settings.snoozeUntilMillis,
+                prefix = "Alerts are paused. Turns back on in ",
+                suffix = ".",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else if (statusSubtitle != null) {
+              Text(
+                text = statusSubtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
 
             AnimatedVisibility(visible = uiState.pendingGrace != null) {
               uiState.pendingGrace?.let { grace ->
-                Spacer(modifier = Modifier.height(14.dp))
-                Surface(
-                  shape = MaterialTheme.shapes.medium,
-                  color = guardColors.snoozedContainer,
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Icon(
-                      imageVector = Icons.Filled.Timer,
-                      contentDescription = null,
-                      tint = guardColors.snoozedAccent,
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                      text =
-                        "${grace.deviceName} connected — sounding alarm in ${grace.remainingSeconds}s unless unlocked or disconnected",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                  }
-                }
+                PendingGraceBanner(grace = grace)
               }
             }
 
             AnimatedVisibility(visible = uiState.idleWatchdog != null) {
               uiState.idleWatchdog?.let { watchdog ->
-                Spacer(modifier = Modifier.height(14.dp))
-                Surface(
-                  shape = MaterialTheme.shapes.medium,
-                  color = MaterialTheme.colorScheme.primaryContainer,
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                  ) {
-                    Text(
-                      text =
-                        when {
-                          watchdog.isPausedByAudioOrCall ->
-                            "${watchdog.deviceName}: Audio or call active — sleep timer paused"
-                          watchdog.isScreenTouched ->
-                            "${watchdog.deviceName}: Screen touched intentionally — sleep timer reset (0s / ${watchdog.targetSeconds}s)"
-                          watchdog.accidentalTouchIgnored ->
-                            "${watchdog.deviceName}: Accidental touch ignored — idle ${watchdog.idleSeconds}s / ${watchdog.targetSeconds}s"
-                          else ->
-                            "${watchdog.deviceName}: No screen touch — alerting in ${(watchdog.targetSeconds - watchdog.idleSeconds).coerceAtLeast(0)}s"
-                        },
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    val progress =
-                      if (watchdog.targetSeconds > 0) {
-                        (watchdog.idleSeconds.toFloat() / watchdog.targetSeconds.toFloat()).coerceIn(0f, 1f)
-                      } else {
-                        0f
-                      }
-                    LinearProgressIndicator(
-                      progress = { progress },
-                      modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                    )
-                  }
-                }
+                IdleWatchdogBanner(watchdog = watchdog)
               }
             }
           }
@@ -339,7 +305,7 @@ fun DashboardScreen(
                 tint = MaterialTheme.colorScheme.primary,
               )
               Spacer(modifier = Modifier.width(10.dp))
-              Text("Live Guard Status", style = MaterialTheme.typography.titleMedium)
+              Text("What Is Happening Now", style = MaterialTheme.typography.titleMedium)
             }
 
             val serviceColor =
@@ -350,7 +316,7 @@ fun DashboardScreen(
               color = serviceColor.copy(alpha = 0.16f),
             ) {
               Text(
-                text = if (uiState.isServiceRunning) "Service Running" else "Service Stopped",
+                text = if (uiState.isServiceRunning) "Active" else "Stopped",
                 style = MaterialTheme.typography.labelSmall,
                 color = serviceColor,
                 fontWeight = FontWeight.Bold,
@@ -377,32 +343,14 @@ fun DashboardScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            val screenIdleCounting =
-              uiState.isScreenUnlockedOn &&
-                uiState.idleWatchdog != null &&
-                !uiState.idleWatchdog.isScreenTouched &&
-                !uiState.idleWatchdog.isPausedByAudioOrCall &&
-                uiState.idleWatchdog.idleSeconds >= 3
-            val screenLabel =
-              when {
-                !uiState.isScreenUnlockedOn -> "Locked / Off"
-                uiState.idleWatchdog?.accidentalTouchIgnored == true -> "Accidental Tap"
-                screenIdleCounting -> "Screen Idle"
-                else -> "Screen In Use"
-              }
-            TelemetryPill(
-              icon = Icons.Filled.PhoneAndroid,
-              label = screenLabel,
-              active =
-                !uiState.isScreenUnlockedOn ||
-                  (uiState.isScreenUnlockedOn &&
-                    !screenIdleCounting &&
-                    uiState.idleWatchdog?.accidentalTouchIgnored != true),
+            ScreenStatusPill(
+              isScreenUnlockedOn = uiState.isScreenUnlockedOn,
+              idleWatchdog = uiState.idleWatchdog,
               modifier = Modifier.weight(1f),
             )
             TelemetryPill(
               icon = Icons.Filled.MusicNote,
-              label = if (uiState.isAudioActive) "Media Playing" else "No Audio",
+              label = if (uiState.isAudioActive) "Sound Playing" else "Quiet",
               active = uiState.isAudioActive,
               modifier = Modifier.weight(1f),
             )
@@ -416,7 +364,7 @@ fun DashboardScreen(
 
           uiState.lastSuppressionReason?.let { reason ->
             Text(
-              text = "Last evaluation: ${formatSuppressionReason(reason)}",
+              text = "Last check: ${formatSuppressionReason(reason)}",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -425,7 +373,7 @@ fun DashboardScreen(
           if (!uiState.systemHealth.hasUsageAccess && uiState.settings.idleScreenTimeoutSeconds > 0) {
             Text(
               text =
-                "Tip: Enable optional Usage Access below to detect touches and app switches inside other apps.",
+                "Tip: Turn on 'Use While in Other Apps' below so the alarm knows when you are reading or scrolling in other apps.",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -455,7 +403,7 @@ fun DashboardScreen(
               )
               Spacer(modifier = Modifier.width(10.dp))
               Text(
-                text = "Watched Devices",
+                text = "My Headphones & Neckbands",
                 style = MaterialTheme.typography.titleMedium,
               )
             }
@@ -466,8 +414,8 @@ fun DashboardScreen(
             ) {
               Text(
                 text =
-                  if (uiState.settings.watchMode == WatchMode.ALL_PAIRED) "All Paired"
-                  else "Specific",
+                  if (uiState.settings.watchMode == WatchMode.ALL_PAIRED) "All Devices"
+                  else "Selected Only",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -477,19 +425,29 @@ fun DashboardScreen(
 
           Spacer(modifier = Modifier.height(12.dp))
 
-          val watchedList =
-            if (uiState.settings.watchMode == WatchMode.ALL_PAIRED) {
-              uiState.pairedDevices.filterNot { it.address in uiState.settings.ignoredAddresses }
-            } else {
-              uiState.settings.watchedAddresses.map { addr ->
-                val live = uiState.pairedDevices.firstOrNull { it.address == addr }
-                live
-                  ?: com.example.bluetooth.PairedBluetoothDevice(
-                    name = uiState.settings.deviceAliases[addr] ?: addr,
-                    address = addr,
-                    categoryLabel = "Saved Device",
-                    isConnected = uiState.connectedDevices.containsKey(addr),
-                  )
+          val watchedList by
+            remember(
+              uiState.settings.watchMode,
+              uiState.settings.ignoredAddresses,
+              uiState.settings.watchedAddresses,
+              uiState.settings.deviceAliases,
+              uiState.pairedDevices,
+              uiState.connectedDevices,
+            ) {
+              derivedStateOf {
+                if (uiState.settings.watchMode == WatchMode.ALL_PAIRED) {
+                  uiState.pairedDevices.filterNot { it.address in uiState.settings.ignoredAddresses }
+                } else {
+                  uiState.settings.watchedAddresses.map { addr ->
+                    uiState.pairedDevices.firstOrNull { it.address == addr }
+                      ?: com.example.bluetooth.PairedBluetoothDevice(
+                        name = uiState.settings.deviceAliases[addr] ?: addr,
+                        address = addr,
+                        categoryLabel = "Saved Device",
+                        isConnected = uiState.connectedDevices.containsKey(addr),
+                      )
+                  }
+                }
               }
             }
 
@@ -497,55 +455,57 @@ fun DashboardScreen(
             Text(
               text =
                 if (uiState.settings.watchMode == WatchMode.SPECIFIC_DEVICES) {
-                  "No neckband or headphones selected yet. Mark a paired device as Watched to guard it."
+                  "No headphones picked yet. Tap the button below to choose which earbuds or neckband to watch."
                 } else {
-                  "All paired devices (except Trusted ones) will be monitored once Bluetooth is ready."
+                  "All paired Bluetooth devices (except Trusted ones) will be watched once Bluetooth is on."
                 },
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           } else {
             watchedList.take(3).forEach { device ->
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Icon(
-                  imageVector =
-                    if (device.isConnected) Icons.Filled.BluetoothConnected
-                    else Icons.Filled.Bluetooth,
-                  contentDescription = null,
-                  tint =
-                    if (device.isConnected) guardColors.armedAccent
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = device.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+              key(device.address) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector =
+                      if (device.isConnected) Icons.Filled.BluetoothConnected
+                      else Icons.Filled.Bluetooth,
+                    contentDescription = null,
+                    tint =
+                      if (device.isConnected) guardColors.armedAccent
+                      else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
                   )
+                  Spacer(modifier = Modifier.width(10.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = device.name,
+                      style = MaterialTheme.typography.bodyLarge,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = device.address,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
                   Text(
-                    text = device.address,
+                    text = if (device.isConnected) "Connected" else "Not connected",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color =
+                      if (device.isConnected) guardColors.armedAccent
+                      else MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
-                Text(
-                  text = if (device.isConnected) "Connected" else "Idle",
-                  style = MaterialTheme.typography.labelSmall,
-                  color =
-                    if (device.isConnected) guardColors.armedAccent
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
               }
             }
             if (watchedList.size > 3) {
               Text(
-                text = "+${watchedList.size - 3} more watched device(s)",
+                text = "+${watchedList.size - 3} more device(s)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 4.dp),
@@ -559,7 +519,7 @@ fun DashboardScreen(
             onClick = onNavigateToDevices,
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("manage_devices_button"),
           ) {
-            Text("Manage Watched & Trusted Devices")
+            Text("Choose Headphones & Devices")
             Spacer(modifier = Modifier.width(6.dp))
             Icon(
               imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -596,11 +556,11 @@ fun DashboardScreen(
               Spacer(modifier = Modifier.width(10.dp))
               Column {
                 Text(
-                  text = "Intentional Use Snooze",
+                  text = "Pause Alerts (For Now)",
                   style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                  text = "Duration: $durationLabel",
+                  text = "Pause time: $durationLabel",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -617,7 +577,7 @@ fun DashboardScreen(
                 modifier = Modifier.size(16.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Set Time")
+              Text("Change Time")
             }
           }
 
@@ -634,8 +594,9 @@ fun DashboardScreen(
                 shape = MaterialTheme.shapes.medium,
                 color = guardColors.snoozedContainer,
               ) {
-                Text(
-                  text = "Resuming in ${formatDurationMillis(uiState.remainingSnoozeMillis)}",
+                SnoozeCountdownText(
+                  snoozeUntilMillis = uiState.settings.snoozeUntilMillis,
+                  prefix = "Turns back on in ",
                   style = MaterialTheme.typography.labelLarge,
                   color = guardColors.snoozedAccent,
                   modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
@@ -651,7 +612,7 @@ fun DashboardScreen(
                   modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Resume")
+                Text("Turn On Now")
               }
             }
           } else {
@@ -671,7 +632,7 @@ fun DashboardScreen(
                 modifier = Modifier.size(18.dp),
               )
               Spacer(modifier = Modifier.width(8.dp))
-              Text("Pause Monitoring for $durationLabel")
+              Text("Pause Alerts for $durationLabel")
             }
           }
         }
@@ -696,13 +657,13 @@ fun DashboardScreen(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-              text = "Quick Settings Tile Ready",
+              text = "Quick On/Off Shortcut",
               style = MaterialTheme.typography.titleSmall,
             )
           }
           Text(
             text =
-              "Pull down your Android Control Panel, tap Edit, and drag \"BT Guard\" into your tiles to arm or disarm with a single tap.",
+              "Swipe down from the top of your screen, tap Edit, and add \"BT Guard\" so you can turn protection on or off in one tap.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -738,7 +699,7 @@ fun DashboardScreen(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-              text = "System Health & Permissions",
+              text = "Phone Setup Checklist",
               style = MaterialTheme.typography.titleMedium,
             )
           }
@@ -747,11 +708,11 @@ fun DashboardScreen(
 
           HealthStatusRow(
             icon = Icons.Filled.Bluetooth,
-            title = "Nearby Devices Permission",
+            title = "Bluetooth Access (Nearby Devices)",
             ok = health.hasBluetoothConnect,
-            okText = "Granted",
-            badText = "Required",
-            actionLabel = if (health.hasBluetoothConnect) "Settings" else "Grant",
+            okText = "Ready",
+            badText = "Needed",
+            actionLabel = if (health.hasBluetoothConnect) "Settings" else "Allow",
             onAction = {
               if (!health.hasBluetoothConnect) {
                 onRequestMissingPermissions()
@@ -773,11 +734,11 @@ fun DashboardScreen(
 
           HealthStatusRow(
             icon = Icons.Filled.Notifications,
-            title = "Notifications Permission",
+            title = "Alarm Alerts (Notifications)",
             ok = health.hasPostNotifications,
-            okText = "Granted",
-            badText = "Required",
-            actionLabel = if (health.hasPostNotifications) "Settings" else "Grant",
+            okText = "Ready",
+            badText = "Needed",
+            actionLabel = if (health.hasPostNotifications) "Settings" else "Allow",
             onAction = {
               if (!health.hasPostNotifications) {
                 onRequestMissingPermissions()
@@ -799,9 +760,9 @@ fun DashboardScreen(
 
           HealthStatusRow(
             icon = Icons.Filled.BluetoothConnected,
-            title = "Bluetooth Adapter",
+            title = "Bluetooth Switch",
             ok = health.isBluetoothEnabled,
-            okText = "Enabled",
+            okText = "On",
             badText = "Turned Off",
             actionLabel = "Bluetooth",
             onAction = {
@@ -821,10 +782,10 @@ fun DashboardScreen(
 
           HealthStatusRow(
             icon = Icons.Filled.BatteryChargingFull,
-            title = "Battery Optimization",
+            title = "Keep Running in Background",
             ok = health.isBatteryOptimizationIgnored,
-            okText = "Unrestricted",
-            badText = "Optimized",
+            okText = "Always Allowed",
+            badText = "May Sleep",
             actionLabel = "Battery",
             onAction = {
               runCatching {
@@ -843,11 +804,11 @@ fun DashboardScreen(
 
           HealthStatusRow(
             icon = Icons.Filled.PhoneAndroid,
-            title = "Usage Access (Other Apps)",
+            title = "Use While in Other Apps",
             ok = health.hasUsageAccess,
-            okText = "Granted",
+            okText = "Allowed",
             badText = "Optional",
-            actionLabel = if (health.hasUsageAccess) "Settings" else "Enable",
+            actionLabel = if (health.hasUsageAccess) "Settings" else "Turn On",
             onAction = {
               if (health.hasUsageAccess) {
                 runCatching {
@@ -869,11 +830,11 @@ fun DashboardScreen(
   if (showUsageAccessDialog) {
     AlertDialog(
       onDismissRequest = { showUsageAccessDialog = false },
-      title = { Text("Enable Usage Access?") },
+      title = { Text("Allow Use While in Other Apps?") },
       text = {
         Text(
           text =
-            "Bluetooth Guard uses Android Usage Access strictly on your device to detect intentional app switches and touches while you use other apps—without motion sensors. This prevents false sleep alarms while reading silently and stops an active alarm when you intentionally use your phone.",
+            "This optional permission helps Bluetooth Guard see when you are reading, scrolling, or switching apps—without using motion sensors. That stops false alarms while you read quietly and turns off a ringing alarm as soon as you use your phone. Nothing leaves your phone.",
           style = MaterialTheme.typography.bodyMedium,
         )
       },
@@ -978,11 +939,11 @@ private fun CustomSnoozeDurationDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Custom Snooze Timer") },
+    title = { Text("Set Pause Time") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
-          text = "Pick any pause duration before Bluetooth Guard automatically re-arms.",
+          text = "Pick how long to pause alerts before Bluetooth Guard turns back on by itself.",
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1042,7 +1003,7 @@ private fun CustomSnoozeDurationDialog(
       }
     },
     confirmButton = {
-      Button(onClick = { onSaveAndSnooze(totalMinutes) }) { Text("Snooze Now") }
+      Button(onClick = { onSaveAndSnooze(totalMinutes) }) { Text("Pause Now") }
     },
     dismissButton = {
       Row {
@@ -1152,20 +1113,227 @@ private fun TelemetryPill(
   }
 }
 
+@Composable
+private fun SnoozeCountdownText(
+  snoozeUntilMillis: Long,
+  prefix: String,
+  style: TextStyle,
+  color: Color,
+  modifier: Modifier = Modifier,
+  suffix: String = "",
+) {
+  val remainingMillis by
+    produceState(
+      initialValue = (snoozeUntilMillis - System.currentTimeMillis()).coerceAtLeast(0L),
+      key1 = snoozeUntilMillis,
+    ) {
+      while (true) {
+        val next = (snoozeUntilMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        value = next
+        if (next <= 0L) break
+        delay(1000L)
+      }
+    }
+  val label by remember { derivedStateOf { "$prefix${formatDurationMillis(remainingMillis)}$suffix" } }
+  Text(
+    text = label,
+    style = style,
+    color = color,
+    modifier = modifier,
+  )
+}
+
+@Composable
+private fun PendingGraceBanner(grace: PendingGraceState) {
+  val guardColors = LocalGuardColors.current
+  val remainingSeconds by
+    produceState(
+      initialValue = grace.remainingSeconds,
+      key1 = grace.deviceAddress,
+      key2 = grace.endsAtMillis,
+    ) {
+      if (grace.endsAtMillis <= 0L) {
+        value = grace.remainingSeconds
+        return@produceState
+      }
+      while (true) {
+        val left = ((grace.endsAtMillis - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
+        value = left
+        if (left <= 0) break
+        delay(500L)
+      }
+    }
+
+  Spacer(modifier = Modifier.height(14.dp))
+  Surface(
+    shape = MaterialTheme.shapes.medium,
+    color = guardColors.snoozedContainer,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Row(
+      modifier = Modifier.padding(12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(
+        imageVector = Icons.Filled.Timer,
+        contentDescription = null,
+        tint = guardColors.snoozedAccent,
+      )
+      Spacer(modifier = Modifier.width(10.dp))
+      Text(
+        text =
+          "${grace.deviceName} just connected — ringing in ${remainingSeconds}s unless you unlock or disconnect",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onTertiaryContainer,
+      )
+    }
+  }
+}
+
+@Composable
+private fun IdleWatchdogBanner(watchdog: IdleWatchdogState) {
+  val elapsedSeconds by
+    produceState(
+      initialValue = watchdog.idleSeconds,
+      key1 = watchdog.startedAtMillis,
+      key2 = watchdog.isPausedByAudioOrCall,
+      key3 = watchdog.targetSeconds,
+    ) {
+      if (watchdog.isPausedByAudioOrCall || watchdog.targetSeconds <= 0) {
+        value = 0
+        return@produceState
+      }
+      while (true) {
+        val elapsed =
+          ((System.currentTimeMillis() - watchdog.startedAtMillis) / 1000L)
+            .toInt()
+            .coerceIn(0, watchdog.targetSeconds)
+        value = elapsed
+        if (elapsed >= watchdog.targetSeconds) break
+        delay(1000L)
+      }
+    }
+
+  val statusText by
+    remember(watchdog) {
+      derivedStateOf {
+        when {
+          watchdog.isPausedByAudioOrCall ->
+            "${watchdog.deviceName}: Sound or call playing — sleep alarm paused"
+          watchdog.isScreenTouched && elapsedSeconds < 3 ->
+            "${watchdog.deviceName}: Phone in use — sleep timer reset (0s / ${watchdog.targetSeconds}s)"
+          watchdog.accidentalTouchIgnored ->
+            "${watchdog.deviceName}: Quick bump ignored — checking in ${(watchdog.targetSeconds - elapsedSeconds).coerceAtLeast(0)}s"
+          else ->
+            "${watchdog.deviceName}: No phone use — alarm rings in ${(watchdog.targetSeconds - elapsedSeconds).coerceAtLeast(0)}s"
+        }
+      }
+    }
+
+  val progress by
+    remember(watchdog.targetSeconds) {
+      derivedStateOf {
+        if (watchdog.targetSeconds > 0 && !watchdog.isPausedByAudioOrCall) {
+          (elapsedSeconds.toFloat() / watchdog.targetSeconds.toFloat()).coerceIn(0f, 1f)
+        } else {
+          0f
+        }
+      }
+    }
+
+  Spacer(modifier = Modifier.height(14.dp))
+  Surface(
+    shape = MaterialTheme.shapes.medium,
+    color = MaterialTheme.colorScheme.primaryContainer,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text(
+        text = statusText,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onPrimaryContainer,
+      )
+      LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+      )
+    }
+  }
+}
+
+@Composable
+private fun ScreenStatusPill(
+  isScreenUnlockedOn: Boolean,
+  idleWatchdog: IdleWatchdogState?,
+  modifier: Modifier = Modifier,
+) {
+  val passedGraceWindow by
+    produceState(
+      initialValue = false,
+      key1 = isScreenUnlockedOn,
+      key2 = idleWatchdog?.startedAtMillis,
+      key3 = idleWatchdog?.isPausedByAudioOrCall,
+    ) {
+      if (
+        !isScreenUnlockedOn ||
+          idleWatchdog == null ||
+          idleWatchdog.isPausedByAudioOrCall ||
+          idleWatchdog.accidentalTouchIgnored
+      ) {
+        value = false
+        return@produceState
+      }
+      val elapsed = System.currentTimeMillis() - idleWatchdog.startedAtMillis
+      if (elapsed >= 3000L) {
+        value = true
+      } else {
+        value = false
+        delay(3000L - elapsed)
+        value = true
+      }
+    }
+
+  val screenIdleCounting =
+    isScreenUnlockedOn &&
+      idleWatchdog != null &&
+      !idleWatchdog.isPausedByAudioOrCall &&
+      (passedGraceWindow || idleWatchdog.idleSeconds >= 3)
+
+  val screenLabel =
+    when {
+      !isScreenUnlockedOn -> "Locked / Off"
+      idleWatchdog?.accidentalTouchIgnored == true -> "Bump Ignored"
+      screenIdleCounting -> "Phone Idle"
+      else -> "In Use"
+    }
+
+  TelemetryPill(
+    icon = Icons.Filled.PhoneAndroid,
+    label = screenLabel,
+    active =
+      !isScreenUnlockedOn ||
+        (isScreenUnlockedOn && !screenIdleCounting && idleWatchdog?.accidentalTouchIgnored != true),
+    modifier = modifier,
+  )
+}
+
 private fun formatSuppressionReason(reason: SuppressionReason): String {
   return when (reason) {
-    SuppressionReason.NONE -> "Alarm triggered"
-    SuppressionReason.GUARD_DISARMED -> "Guard disarmed"
-    SuppressionReason.GUARD_SNOOZED -> "Guard snoozed"
-    SuppressionReason.DEVICE_IGNORED -> "Trusted (ignored) device"
-    SuppressionReason.DEVICE_NOT_WATCHED -> "Device not on watched list"
-    SuppressionReason.PHONE_IN_ACTIVE_USE -> "Phone unlocked & actively in use"
-    SuppressionReason.CALL_IN_PROGRESS -> "Active voice or VoIP call"
-    SuppressionReason.INSIDE_QUIET_HOURS -> "Inside Quiet Hours schedule"
-    SuppressionReason.BLUETOOTH_OFF -> "Bluetooth adapter turned off"
-    SuppressionReason.MISSING_PERMISSIONS -> "Missing required permissions"
-    SuppressionReason.ALREADY_RINGING -> "Alarm already ringing"
-    SuppressionReason.WITHIN_DEDUP_COOLDOWN -> "Duplicate profile event skipped"
-    SuppressionReason.DISCONNECTED_BEFORE_GRACE -> "Disconnected before grace delay ended"
+    SuppressionReason.NONE -> "Alarm rang"
+    SuppressionReason.GUARD_DISARMED -> "Protection is turned off"
+    SuppressionReason.GUARD_SNOOZED -> "Alerts are paused"
+    SuppressionReason.DEVICE_IGNORED -> "Trusted device (never rings)"
+    SuppressionReason.DEVICE_NOT_WATCHED -> "Device not selected"
+    SuppressionReason.PHONE_IN_ACTIVE_USE -> "You are using your phone"
+    SuppressionReason.CALL_IN_PROGRESS -> "You are on a call"
+    SuppressionReason.INSIDE_QUIET_HOURS -> "Quiet Hours are on"
+    SuppressionReason.BLUETOOTH_OFF -> "Bluetooth is turned off"
+    SuppressionReason.MISSING_PERMISSIONS -> "Permissions needed"
+    SuppressionReason.ALREADY_RINGING -> "Alarm is already ringing"
+    SuppressionReason.WITHIN_DEDUP_COOLDOWN -> "Skipped extra signal"
+    SuppressionReason.DISCONNECTED_BEFORE_GRACE -> "Disconnected quickly before ringing"
   }
 }

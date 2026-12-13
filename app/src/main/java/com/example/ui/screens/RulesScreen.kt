@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Call
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,16 +107,16 @@ fun RulesScreen(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
       ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-          Text("Trigger & Suppression Rules", style = MaterialTheme.typography.titleMedium)
+          Text("When Should the Alarm Ring?", style = MaterialTheme.typography.titleMedium)
 
           RuleToggleRow(
             icon = Icons.Filled.Lock,
-            title = "Alert even when unlocked",
+            title = "Ring even while using my phone",
             subtitle =
               if (settings.alertWhenUnlocked) {
-                "Alarms sound even while you are actively using the phone."
+                "Alarms will ring even when you are holding and using the phone."
               } else {
-                "Recommended: Stays silent while screen is uncovered and in active use."
+                "Recommended: Stays quiet while you are actively using your phone."
               },
             checked = settings.alertWhenUnlocked,
             onCheckedChange = onSetAlertWhenUnlocked,
@@ -129,7 +129,7 @@ fun RulesScreen(
             icon = Icons.Filled.PhonelinkLock,
             title = "Pocket & Cover Detection",
             subtitle =
-              "Alerts even when screen is ON and unlocked if the proximity sensor detects the phone is inside a pocket, bag, or face-down.",
+              "Rings even when the screen turns on by mistake inside a pocket, bag, or face-down on a table.",
             checked = settings.pocketDetectionEnabled,
             onCheckedChange = onSetPocketDetection,
             tag = "pocket_detection_switch",
@@ -143,7 +143,7 @@ fun RulesScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text("Sleep / Idle Screen Timeout", style = MaterialTheme.typography.bodyLarge)
+              Text("Sleep Timer (Screen Left On)", style = MaterialTheme.typography.bodyLarge)
               Text(
                 text =
                   if (settings.idleScreenTimeoutSeconds == 0) "Off"
@@ -154,7 +154,7 @@ fun RulesScreen(
             }
             Text(
               text =
-                "If screen stays ON without intentional touches or audio playing, alert automatically after this idle time. Single accidental taps or covered touches are ignored.",
+                "If your screen stays on with no music playing and no real touches, ring an alarm after this wait. Quick bumps or pocket touches will not reset it.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -183,17 +183,17 @@ fun RulesScreen(
                   modifier = Modifier.size(20.dp),
                 )
                 Spacer(modifier = Modifier.width(10.dp))
-                Text("Grace Delay", style = MaterialTheme.typography.bodyLarge)
+                Text("Wait Before Ringing", style = MaterialTheme.typography.bodyLarge)
               }
               Text(
-                text = if (settings.graceDelaySeconds == 0) "Instant (0s)" else "${settings.graceDelaySeconds}s",
+                text = if (settings.graceDelaySeconds == 0) "Right away (0s)" else "${settings.graceDelaySeconds}s",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
               )
             }
             Text(
               text =
-                "Wait before sounding the alarm. If the neckband magnets snap back together in time, the alarm stays silent.",
+                "Short wait before the alarm rings. If your neckband magnets snap shut again in time, it stays quiet.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -214,7 +214,7 @@ fun RulesScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text("Deduplication Cooldown", style = MaterialTheme.typography.bodyLarge)
+              Text("Ignore Repeat Signals", style = MaterialTheme.typography.bodyLarge)
               Text(
                 text = "${settings.dedupCooldownSeconds}s",
                 style = MaterialTheme.typography.labelLarge,
@@ -223,7 +223,7 @@ fun RulesScreen(
             }
             Text(
               text =
-                "Ignores duplicate ACL, A2DP, and HFP profile callbacks from the same connection burst.",
+                "Stops the same connection from ringing twice in a row within a few seconds.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -240,8 +240,8 @@ fun RulesScreen(
 
           RuleToggleRow(
             icon = Icons.Filled.Call,
-            title = "Suppress during active calls",
-            subtitle = "Automatically silence connection alerts during cellular or VoIP calls.",
+            title = "Stay quiet during phone calls",
+            subtitle = "Automatically stays silent when you are on a phone or video call.",
             checked = settings.callSuppressionEnabled,
             onCheckedChange = onSetCallSuppression,
             tag = "call_suppression_switch",
@@ -260,8 +260,8 @@ fun RulesScreen(
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
           RuleToggleRow(
             icon = Icons.Filled.Bedtime,
-            title = "Quiet Hours",
-            subtitle = "Suppress alarms during scheduled sleep or meeting hours.",
+            title = "Bedtime / Quiet Hours",
+            subtitle = "Stop alarms from ringing while you are sleeping or in a meeting.",
             checked = settings.quietHoursEnabled,
             onCheckedChange = { enabled ->
               onSetQuietHours(enabled, settings.quietHoursStartMinutes, settings.quietHoursEndMinutes)
@@ -300,10 +300,10 @@ fun RulesScreen(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
       ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-          Text("Alarm Audio & Vibration", style = MaterialTheme.typography.titleMedium)
+          Text("Alarm Sound & Vibration", style = MaterialTheme.typography.titleMedium)
           Text(
             text =
-              "Routed through Android Alarm audio stream (USAGE_ALARM) so silent or vibrate mode will not mute urgent alerts.",
+              "Plays through your phone's Alarm sound channel, so it still rings loudly even when your phone is on Silent or Vibrate.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -315,7 +315,7 @@ fun RulesScreen(
             FilterChip(
               selected = settings.alarmToneMode == AlarmToneMode.DEFAULT_ALARM,
               onClick = { onSetAlarmToneMode(AlarmToneMode.DEFAULT_ALARM) },
-              label = { Text("Alarm Tone") },
+              label = { Text("Alarm Ringtone") },
               leadingIcon = {
                 Icon(
                   imageVector = Icons.Filled.NotificationsActive,
@@ -328,7 +328,7 @@ fun RulesScreen(
             FilterChip(
               selected = settings.alarmToneMode == AlarmToneMode.VOICE_ALERT,
               onClick = { onSetAlarmToneMode(AlarmToneMode.VOICE_ALERT) },
-              label = { Text("Voice Alert") },
+              label = { Text("Spoken Voice") },
               leadingIcon = {
                 Icon(
                   imageVector = Icons.Filled.RecordVoiceOver,
@@ -356,7 +356,7 @@ fun RulesScreen(
               },
               label = {
                 Text(
-                  text = settings.customAudioTitle ?: "Custom Audio File",
+                  text = settings.customAudioTitle ?: "Pick My Own Sound",
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
@@ -386,13 +386,13 @@ fun RulesScreen(
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
           RuleToggleRow(
-            icon = Icons.Filled.VolumeUp,
-            title = "Override Alarm Volume",
+            icon = Icons.AutoMirrored.Filled.VolumeUp,
+            title = "Make Alarm Extra Loud",
             subtitle =
               if (settings.volumeOverrideEnabled) {
-                "Temporarily boosts alarm volume to ${settings.volumeOverridePercent}% while ringing."
+                "Turns alarm volume up to ${settings.volumeOverridePercent}% while ringing."
               } else {
-                "Uses your device's current alarm stream volume."
+                "Uses your phone's normal alarm volume."
               },
             checked = settings.volumeOverrideEnabled,
             onCheckedChange = { enabled ->
@@ -414,8 +414,8 @@ fun RulesScreen(
 
           RuleToggleRow(
             icon = Icons.Filled.Vibration,
-            title = "Strong Vibration Pattern",
-            subtitle = "Pulses vibration alongside audio playback.",
+            title = "Strong Vibration",
+            subtitle = "Vibrates strongly together with the alarm sound.",
             checked = settings.vibrationEnabled,
             onCheckedChange = onSetVibrationEnabled,
             tag = "vibration_switch",
@@ -441,7 +441,7 @@ fun RulesScreen(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = if (uiState.isPreviewPlaying) "Stop Test Alarm" else "Test Alarm Sound & Vibration",
+              text = if (uiState.isPreviewPlaying) "Stop Test Sound" else "Test Alarm Sound & Vibration",
               fontWeight = FontWeight.SemiBold,
             )
           }
@@ -452,7 +452,7 @@ fun RulesScreen(
 
   if (pickingStartTime) {
     QuietTimePickerDialog(
-      title = "Quiet Hours Start",
+      title = "Quiet Hours Start Time",
       initialMinutes = settings.quietHoursStartMinutes,
       onDismiss = { pickingStartTime = false },
       onConfirm = { newMinutes ->
@@ -464,7 +464,7 @@ fun RulesScreen(
 
   if (pickingEndTime) {
     QuietTimePickerDialog(
-      title = "Quiet Hours End",
+      title = "Quiet Hours End Time",
       initialMinutes = settings.quietHoursEndMinutes,
       onDismiss = { pickingEndTime = false },
       onConfirm = { newMinutes ->
