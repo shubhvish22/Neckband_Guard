@@ -24,7 +24,8 @@ data class IdleWatchdogState(
   val idleSeconds: Int,
   val targetSeconds: Int,
   val isPausedByAudioOrCall: Boolean = false,
-  val isMoving: Boolean = false,
+  val isScreenTouched: Boolean = false,
+  val accidentalTouchIgnored: Boolean = false,
 )
 
 data class ServiceRuntimeState(
@@ -36,6 +37,7 @@ data class ServiceRuntimeState(
   val lastSuppressionReason: SuppressionReason? = null,
   val liveStatusMessage: String = "Standing by",
   val lastStatusUpdatedMillis: Long = 0L,
+  val lastAccidentalTouchIgnoredMillis: Long = 0L,
 )
 
 object AlarmStateHolder {
@@ -84,15 +86,28 @@ object AlarmStateHolder {
           watchdog == null -> current.liveStatusMessage
           watchdog.isPausedByAudioOrCall ->
             "Audio/call active — sleep timer paused (${watchdog.deviceName})"
-          watchdog.isMoving ->
-            "Phone in use (motion detected) — sleep timer reset (${watchdog.deviceName})"
+          watchdog.isScreenTouched ->
+            "Screen touched intentionally — sleep timer reset (${watchdog.deviceName})"
+          watchdog.accidentalTouchIgnored ->
+            "Accidental touch ignored — idle ${watchdog.idleSeconds}s / ${watchdog.targetSeconds}s (${watchdog.deviceName})"
           else ->
-            "Sleep / idle check: ${watchdog.idleSeconds}s / ${watchdog.targetSeconds}s (${watchdog.deviceName})"
+            "No screen touch — ${watchdog.idleSeconds}s / ${watchdog.targetSeconds}s (${watchdog.deviceName})"
         }
       current.copy(
         idleWatchdog = watchdog,
         liveStatusMessage = msg,
         lastStatusUpdatedMillis = System.currentTimeMillis(),
+      )
+    }
+  }
+
+  fun recordAccidentalTouchIgnored(note: String = "Single accidental touch ignored") {
+    val now = System.currentTimeMillis()
+    _state.update { current ->
+      current.copy(
+        lastAccidentalTouchIgnoredMillis = now,
+        liveStatusMessage = note,
+        lastStatusUpdatedMillis = now,
       )
     }
   }

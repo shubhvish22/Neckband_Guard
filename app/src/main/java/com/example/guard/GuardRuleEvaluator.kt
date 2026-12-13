@@ -150,7 +150,7 @@ object GuardRuleEvaluator {
     isPocketCovered: Boolean,
     isMusicActive: Boolean,
     isCallActive: Boolean,
-    phonePickedUpOrTilted: Boolean = false,
+    hasIntentionalScreenInteraction: Boolean = false,
     explicitUnlockOrWakeEvent: Boolean = false,
   ): Boolean {
     if (alertWhenUnlocked) return false
@@ -167,6 +167,6 @@ object GuardRuleEvaluator {
 
     if (explicitUnlockOrWakeEvent) return true
     if (!triggeredBySleepIdle) return true
-    return phonePickedUpOrTilted
+    return hasIntentionalScreenInteraction
   }
 }

@@ -154,7 +154,7 @@ fun RulesScreen(
             }
             Text(
               text =
-                "If screen stays ON while you fall asleep (phone still, no audio playing), alert automatically after this idle time.",
+                "If screen stays ON without intentional touches or audio playing, alert automatically after this idle time. Single accidental taps or covered touches are ignored.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

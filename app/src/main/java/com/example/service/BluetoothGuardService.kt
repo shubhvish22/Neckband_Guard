@@ -7,6 +7,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -22,6 +24,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
@@ -44,11 +47,11 @@ import com.example.guard.GuardRuleEvaluator
 import com.example.guard.IdleWatchdogState
 import com.example.guard.PendingGraceState
 import com.example.guard.SuppressionReason
+import com.example.guard.TouchActivityTracker
+import com.example.guard.TouchClassification
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,6 +73,11 @@ class BluetoothGuardService : Service() {
     const val ACTION_DISARM_GUARD = "com.example.action.DISARM_GUARD"
     const val ACTION_REFRESH_STATE = "com.example.action.REFRESH_STATE"
     const val ACTION_USER_USING_PHONE = "com.example.action.USER_USING_PHONE"
+    const val ACTION_REPORT_TOUCH = "com.example.action.REPORT_TOUCH"
+
+    const val EXTRA_POINTER_COUNT = "extra_pointer_count"
+    const val EXTRA_DRAG_DP = "extra_drag_dp"
+    const val EXTRA_HOLD_MILLIS = "extra_hold_millis"
 
     const val GUARD_CHANNEL_ID = "guard_monitoring_channel"
     const val ALARM_CHANNEL_ID = "accidental_connection_alarm_channel"
@@ -87,12 +95,17 @@ class BluetoothGuardService : Service() {
   private lateinit var audioManager: AudioManager
   private lateinit var displayManager: DisplayManager
   private lateinit var sensorManager: SensorManager
+  private var usageStatsManager: UsageStatsManager? = null
 
   private var currentSettings = AppSettings()
   private var isReceiverRegistered = false
   private var wakeLock: PowerManager.WakeLock? = null
   private var snoozeExpiryJob: Job? = null
   private var activeAlarmWatcherJob: Job? = null
+
+  private val touchTracker = TouchActivityTracker()
+  private var lastPolledUsageTimestamp = 0L
+  private var lastObservedForegroundPackage: String? = null
 
   private val pendingGraceJobs = ConcurrentHashMap<String, Job>()
   private val idleWatchdogJobs = ConcurrentHashMap<String, Job>()
@@ -172,6 +185,7 @@ class BluetoothGuardService : Service() {
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
 
     createNotificationChannels()
 
@@ -232,6 +246,7 @@ class BluetoothGuardService : Service() {
     when (intent?.action) {
       ACTION_STOP_ALARM -> stopActiveAlarm()
       ACTION_USER_USING_PHONE -> {
+        touchTracker.markIntentionalUse(System.currentTimeMillis())
         val active = AlarmStateHolder.state.value.activeAlarm
         if (
           active.isRinging &&
@@ -241,6 +256,12 @@ class BluetoothGuardService : Service() {
         ) {
           stopAlarmFromIntentionalUse(active.deviceName, active.deviceAddress)
         }
+      }
+      ACTION_REPORT_TOUCH -> {
+        val pointerCount = intent.getIntExtra(EXTRA_POINTER_COUNT, 1)
+        val dragDp = intent.getFloatExtra(EXTRA_DRAG_DP, 0f)
+        val holdMillis = intent.getLongExtra(EXTRA_HOLD_MILLIS, 0L)
+        handleReportedInAppTouch(pointerCount, dragDp, holdMillis)
       }
       ACTION_SNOOZE_ALARM -> {
         serviceScope.launch {
@@ -438,14 +459,22 @@ class BluetoothGuardService : Service() {
           )
         )
         delay(1000L)
-        if (isScreenIdle && (audioManager.isMusicActive || samplePhoneMoving())) {
-          AlarmStateHolder.setLastSuppressionReason(
-            SuppressionReason.PHONE_IN_ACTIVE_USE,
-            "Movement or audio detected — alert suppressed ($deviceName)",
-          )
-          AlarmStateHolder.setPendingGrace(null)
-          releaseWakeLockIfIdle()
-          return SuppressionReason.PHONE_IN_ACTIVE_USE
+        if (isScreenIdle) {
+          val covered =
+            if (currentSettings.pocketDetectionEnabled) samplePocketCovered() else false
+          pollSystemUsageEvents(covered)
+          if (
+            isAnyNonAlarmAudioPlaying() ||
+              (!covered && touchTracker.hasRecentIntentionalUse(System.currentTimeMillis(), 3000L))
+          ) {
+            AlarmStateHolder.setLastSuppressionReason(
+              SuppressionReason.PHONE_IN_ACTIVE_USE,
+              "Intentional screen use or audio detected — alert suppressed ($deviceName)",
+            )
+            AlarmStateHolder.setPendingGrace(null)
+            releaseWakeLockIfIdle()
+            return SuppressionReason.PHONE_IN_ACTIVE_USE
+          }
         }
         val midReason =
           GuardRuleEvaluator.evaluateConnection(
@@ -505,92 +534,7 @@ class BluetoothGuardService : Service() {
 
     val watchdogJob =
       serviceScope.launch {
-        val watchdogMotionListener: SensorEventListener?
-        val lastUserMotionMillis = AtomicLong(System.currentTimeMillis())
-        val gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        val linearSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-        val accelFallback =
-          if (gyroSensor == null && linearSensor == null) {
-            sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-          } else {
-            null
-          }
-        val gravity = FloatArray(3)
-        var gravityInitialized = false
-
-        watchdogMotionListener =
-          if (gyroSensor != null || linearSensor != null || accelFallback != null) {
-            object : SensorEventListener {
-              override fun onSensorChanged(event: SensorEvent) {
-                when (event.sensor.type) {
-                  Sensor.TYPE_GYROSCOPE -> {
-                    val x = event.values.getOrElse(0) { 0f }
-                    val y = event.values.getOrElse(1) { 0f }
-                    val z = event.values.getOrElse(2) { 0f }
-                    val mag = kotlin.math.sqrt(x * x + y * y + z * z)
-                    if (mag > 0.045f) {
-                      lastUserMotionMillis.set(System.currentTimeMillis())
-                    }
-                  }
-                  Sensor.TYPE_LINEAR_ACCELERATION -> {
-                    val x = event.values.getOrElse(0) { 0f }
-                    val y = event.values.getOrElse(1) { 0f }
-                    val z = event.values.getOrElse(2) { 0f }
-                    val mag = kotlin.math.sqrt(x * x + y * y + z * z)
-                    if (mag > 0.22f) {
-                      lastUserMotionMillis.set(System.currentTimeMillis())
-                    }
-                  }
-                  Sensor.TYPE_ACCELEROMETER -> {
-                    val x = event.values.getOrElse(0) { 0f }
-                    val y = event.values.getOrElse(1) { 0f }
-                    val z = event.values.getOrElse(2) { 0f }
-                    if (!gravityInitialized) {
-                      gravity[0] = x
-                      gravity[1] = y
-                      gravity[2] = z
-                      gravityInitialized = true
-                    } else {
-                      val alpha = 0.8f
-                      gravity[0] = alpha * gravity[0] + (1f - alpha) * x
-                      gravity[1] = alpha * gravity[1] + (1f - alpha) * y
-                      gravity[2] = alpha * gravity[2] + (1f - alpha) * z
-                      val lx = x - gravity[0]
-                      val ly = y - gravity[1]
-                      val lz = z - gravity[2]
-                      val mag = kotlin.math.sqrt(lx * lx + ly * ly + lz * lz)
-                      if (mag > 0.30f) {
-                        lastUserMotionMillis.set(System.currentTimeMillis())
-                      }
-                    }
-                  }
-                }
-              }
-
-              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-            }
-          } else {
-            null
-          }
-
-        if (watchdogMotionListener != null) {
-          gyroSensor?.let {
-            runCatching {
-              sensorManager.registerListener(watchdogMotionListener, it, SensorManager.SENSOR_DELAY_UI)
-            }
-          }
-          linearSensor?.let {
-            runCatching {
-              sensorManager.registerListener(watchdogMotionListener, it, SensorManager.SENSOR_DELAY_UI)
-            }
-          }
-          accelFallback?.let {
-            runCatching {
-              sensorManager.registerListener(watchdogMotionListener, it, SensorManager.SENSOR_DELAY_UI)
-            }
-          }
-        }
-
+        lastPolledUsageTimestamp = System.currentTimeMillis()
         try {
           var idleSeconds = 0
           val stepSeconds = 1
@@ -600,7 +544,7 @@ class BluetoothGuardService : Service() {
               deviceAddress = address,
               idleSeconds = 0,
               targetSeconds = currentSettings.idleScreenTimeoutSeconds,
-              isMoving = true,
+              isScreenTouched = touchTracker.hasRecentIntentionalUse(System.currentTimeMillis()),
             )
           )
 
@@ -614,11 +558,7 @@ class BluetoothGuardService : Service() {
             if (AlarmStateHolder.state.value.activeAlarm.isRinging) continue
             if (pendingGraceJobs.containsKey(address)) continue
 
-            val audioMode = audioManager.mode
-            val isCall =
-              audioMode == AudioManager.MODE_IN_CALL ||
-                audioMode == AudioManager.MODE_IN_COMMUNICATION
-            if (audioManager.isMusicActive || isCall) {
+            if (isAnyNonAlarmAudioPlaying() || isCallAudioModeActive()) {
               idleSeconds = 0
               AlarmStateHolder.setIdleWatchdog(
                 IdleWatchdogState(
@@ -666,8 +606,11 @@ class BluetoothGuardService : Service() {
               break
             }
 
-            val recentlyUsed = (System.currentTimeMillis() - lastUserMotionMillis.get()) < 2500L
-            if (recentlyUsed) {
+            pollSystemUsageEvents(envNow.isPocketCovered)
+            val now = System.currentTimeMillis()
+            val intentionalTouchRecently = touchTracker.hasRecentIntentionalUse(now, windowMillis = 3500L)
+
+            if (intentionalTouchRecently) {
               idleSeconds = 0
               AlarmStateHolder.setIdleWatchdog(
                 IdleWatchdogState(
@@ -675,17 +618,20 @@ class BluetoothGuardService : Service() {
                   deviceAddress = address,
                   idleSeconds = 0,
                   targetSeconds = currentSettings.idleScreenTimeoutSeconds,
-                  isMoving = true,
+                  isScreenTouched = true,
                 )
               )
             } else {
               idleSeconds += stepSeconds
+              val accidentalRecent =
+                (now - AlarmStateHolder.state.value.lastAccidentalTouchIgnoredMillis) < 2500L
               AlarmStateHolder.setIdleWatchdog(
                 IdleWatchdogState(
                   deviceName = deviceName,
                   deviceAddress = address,
                   idleSeconds = idleSeconds.coerceAtMost(currentSettings.idleScreenTimeoutSeconds),
                   targetSeconds = currentSettings.idleScreenTimeoutSeconds,
+                  accidentalTouchIgnored = accidentalRecent,
                 )
               )
               if (idleSeconds % 10 == 0) {
@@ -720,9 +666,6 @@ class BluetoothGuardService : Service() {
             }
           }
         } finally {
-          if (watchdogMotionListener != null) {
-            runCatching { sensorManager.unregisterListener(watchdogMotionListener) }
-          }
           idleWatchdogJobs.remove(address)
           if (AlarmStateHolder.state.value.idleWatchdog?.deviceAddress == address) {
             AlarmStateHolder.setIdleWatchdog(null)
@@ -961,108 +904,147 @@ class BluetoothGuardService : Service() {
     triggeredBySleepIdle: Boolean,
   ) {
     activeAlarmWatcherJob?.cancel()
+    touchTracker.reset()
+    lastPolledUsageTimestamp = System.currentTimeMillis()
     activeAlarmWatcherJob =
       serviceScope.launch {
-        val lastGyroActiveMillis = AtomicLong(0L)
-        val gyroHits = AtomicInteger(0)
-        val gyroSensor =
-          if (triggeredBySleepIdle) sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) else null
-        val gyroListener =
-          if (gyroSensor != null) {
-            object : SensorEventListener {
-              override fun onSensorChanged(event: SensorEvent) {
-                val x = event.values.getOrElse(0) { 0f }
-                val y = event.values.getOrElse(1) { 0f }
-                val z = event.values.getOrElse(2) { 0f }
-                val mag = kotlin.math.sqrt(x * x + y * y + z * z)
-                val now = System.currentTimeMillis()
-                if (mag > 0.22f) {
-                  val prev = lastGyroActiveMillis.getAndSet(now)
-                  if (now - prev < 1200L) {
-                    gyroHits.incrementAndGet()
-                  } else {
-                    gyroHits.set(1)
-                  }
-                }
-              }
+        while (AlarmStateHolder.state.value.activeAlarm.isRinging) {
+          delay(500L)
+          if (!AlarmStateHolder.state.value.activeAlarm.isRinging) break
+          if (currentSettings.alertWhenUnlocked) continue
 
-              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-            }
-          } else {
-            null
+          val isInteractive = powerManager.isInteractive
+          val isLocked = keyguardManager.isDeviceLocked
+          val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+          val isDisplayOn = display == null || display.state == Display.STATE_ON
+          val isUncoveredCheckNeeded =
+            isInteractive && !isLocked && isDisplayOn && currentSettings.pocketDetectionEnabled
+          val isPocketCovered = if (isUncoveredCheckNeeded) samplePocketCovered() else false
+
+          if (isInteractive && !isLocked && isDisplayOn) {
+            pollSystemUsageEvents(isPocketCovered)
           }
 
-        if (gyroListener != null && gyroSensor != null) {
-          runCatching {
-            sensorManager.registerListener(gyroListener, gyroSensor, SensorManager.SENSOR_DELAY_UI)
-          }
-        }
+          val hasIntentionalTouch =
+            !isPocketCovered &&
+              touchTracker.hasRecentIntentionalUse(System.currentTimeMillis(), windowMillis = 2500L)
 
-        try {
-          var baselineGravity = if (triggeredBySleepIdle) sampleAveragedGravity() else null
-          while (AlarmStateHolder.state.value.activeAlarm.isRinging) {
-            delay(500L)
-            if (!AlarmStateHolder.state.value.activeAlarm.isRinging) break
-            if (currentSettings.alertWhenUnlocked) continue
-
-            val isInteractive = powerManager.isInteractive
-            val isLocked = keyguardManager.isDeviceLocked
-            val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
-            val isDisplayOn = display == null || display.state == Display.STATE_ON
-            val isUncoveredCheckNeeded =
-              isInteractive && !isLocked && isDisplayOn && currentSettings.pocketDetectionEnabled
-            val isPocketCovered = if (isUncoveredCheckNeeded) samplePocketCovered() else false
-
-            val phonePickedUpOrTilted =
-              if (triggeredBySleepIdle && isInteractive && !isLocked && isDisplayOn && !isPocketCovered) {
-                val recentGyroUse =
-                  gyroHits.get() >= 2 && (System.currentTimeMillis() - lastGyroActiveMillis.get()) < 1500L
-                if (recentGyroUse) {
-                  true
-                } else {
-                  val currentGravity = sampleAveragedGravity()
-                  if (baselineGravity == null) {
-                    baselineGravity = currentGravity
-                    false
-                  } else if (currentGravity != null) {
-                    val base = baselineGravity!!
-                    val dot =
-                      (base.x * currentGravity.x + base.y * currentGravity.y + base.z * currentGravity.z)
-                        .coerceIn(-1f, 1f)
-                    dot < 0.990f // > ~8 degrees tilt / pickup from resting position
-                  } else {
-                    false
-                  }
-                }
-              } else {
-                false
-              }
-
-            if (
-              GuardRuleEvaluator.shouldAutoStopActiveAlarm(
-                alertWhenUnlocked = currentSettings.alertWhenUnlocked,
-                callSuppressionEnabled = currentSettings.callSuppressionEnabled,
-                pocketDetectionEnabled = currentSettings.pocketDetectionEnabled,
-                triggeredBySleepIdle = triggeredBySleepIdle,
-                isInteractive = isInteractive,
-                isDeviceLocked = isLocked,
-                isDisplayOn = isDisplayOn,
-                isPocketCovered = isPocketCovered,
-                isMusicActive = audioManager.isMusicActive,
-                isCallActive = isCallAudioModeActive(),
-                phonePickedUpOrTilted = phonePickedUpOrTilted,
-              )
-            ) {
-              stopAlarmFromIntentionalUse(deviceName, deviceAddress)
-              break
-            }
-          }
-        } finally {
-          if (gyroListener != null) {
-            runCatching { sensorManager.unregisterListener(gyroListener) }
+          if (
+            GuardRuleEvaluator.shouldAutoStopActiveAlarm(
+              alertWhenUnlocked = currentSettings.alertWhenUnlocked,
+              callSuppressionEnabled = currentSettings.callSuppressionEnabled,
+              pocketDetectionEnabled = currentSettings.pocketDetectionEnabled,
+              triggeredBySleepIdle = triggeredBySleepIdle,
+              isInteractive = isInteractive,
+              isDeviceLocked = isLocked,
+              isDisplayOn = isDisplayOn,
+              isPocketCovered = isPocketCovered,
+              isMusicActive = isAnyNonAlarmAudioPlaying(),
+              isCallActive = isCallAudioModeActive(),
+              hasIntentionalScreenInteraction = hasIntentionalTouch,
+            )
+          ) {
+            stopAlarmFromIntentionalUse(deviceName, deviceAddress)
+            break
           }
         }
       }
+  }
+
+  private fun handleReportedInAppTouch(pointerCount: Int, dragDp: Float, holdMillis: Long) {
+    serviceScope.launch {
+      val covered = if (currentSettings.pocketDetectionEnabled) samplePocketCovered() else false
+      val classification =
+        touchTracker.recordTouchEvent(
+          nowMillis = System.currentTimeMillis(),
+          isPocketCovered = covered,
+          pointerCount = pointerCount,
+          dragDistanceDp = dragDp,
+          holdDurationMillis = holdMillis,
+        )
+      when (classification) {
+        TouchClassification.IGNORED_COVERED -> {
+          AlarmStateHolder.recordAccidentalTouchIgnored("Covered pocket touch ignored")
+        }
+        TouchClassification.ACCIDENTAL_SINGLE_TAP -> {
+          AlarmStateHolder.recordAccidentalTouchIgnored("Single accidental touch ignored")
+        }
+        TouchClassification.INTENTIONAL_SCREEN_USE -> {
+          val active = AlarmStateHolder.state.value.activeAlarm
+          if (
+            active.isRinging &&
+              !currentSettings.alertWhenUnlocked &&
+              powerManager.isInteractive &&
+              !keyguardManager.isDeviceLocked
+          ) {
+            stopAlarmFromIntentionalUse(active.deviceName, active.deviceAddress)
+          } else {
+            AlarmStateHolder.setLiveStatusMessage("Screen touched intentionally — active use")
+          }
+        }
+      }
+    }
+  }
+
+  private fun pollSystemUsageEvents(isPocketCovered: Boolean) {
+    if (!BluetoothMonitorHelper.hasUsageStatsPermission(this)) return
+    val mgr = usageStatsManager ?: return
+    val now = System.currentTimeMillis()
+    if (lastPolledUsageTimestamp <= 0L) {
+      lastPolledUsageTimestamp = now
+      return
+    }
+    if (now <= lastPolledUsageTimestamp) return
+
+    val events = runCatching { mgr.queryEvents(lastPolledUsageTimestamp, now) }.getOrNull() ?: return
+    val event = UsageEvents.Event()
+    var newestTs = lastPolledUsageTimestamp
+    while (events.hasNextEvent()) {
+      events.getNextEvent(event)
+      if (event.timeStamp <= lastPolledUsageTimestamp) continue
+      if (event.timeStamp > newestTs) {
+        newestTs = event.timeStamp
+      }
+      val pkg = event.packageName
+      when (event.eventType) {
+        UsageEvents.Event.ACTIVITY_RESUMED -> {
+          if (pkg != null && pkg != packageName && pkg != lastObservedForegroundPackage) {
+            lastObservedForegroundPackage = pkg
+            touchTracker.recordSystemUsageEvent(
+              nowMillis = event.timeStamp,
+              isPocketCovered = isPocketCovered,
+              isAppSwitch = true,
+              isUnlockEvent = false,
+            )
+          } else if (pkg != null) {
+            lastObservedForegroundPackage = pkg
+          }
+        }
+        UsageEvents.Event.KEYGUARD_HIDDEN -> {
+          touchTracker.recordSystemUsageEvent(
+            nowMillis = event.timeStamp,
+            isPocketCovered = isPocketCovered,
+            isAppSwitch = false,
+            isUnlockEvent = true,
+          )
+        }
+        UsageEvents.Event.USER_INTERACTION -> {
+          if (pkg != packageName) {
+            val res =
+              touchTracker.recordSystemUsageEvent(
+                nowMillis = event.timeStamp,
+                isPocketCovered = isPocketCovered,
+                isAppSwitch = false,
+                isUnlockEvent = false,
+              )
+            if (res == TouchClassification.ACCIDENTAL_SINGLE_TAP) {
+              AlarmStateHolder.recordAccidentalTouchIgnored("Single accidental touch ignored")
+            }
+          }
+        }
+      }
+    }
+    lastPolledUsageTimestamp = newestTs
   }
 
   private fun stopAlarmFromIntentionalUse(deviceName: String, deviceAddress: String) {
@@ -1091,59 +1073,22 @@ class BluetoothGuardService : Service() {
     releaseWakeLockIfIdle()
   }
 
+  private fun isAnyNonAlarmAudioPlaying(): Boolean {
+    if (audioManager.isMusicActive) return true
+    return runCatching {
+      audioManager.activePlaybackConfigurations.any { cfg ->
+        val usage = cfg.audioAttributes.usage
+        usage == AudioAttributes.USAGE_MEDIA ||
+          usage == AudioAttributes.USAGE_GAME ||
+          usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+      }
+    }.getOrDefault(false)
+  }
+
   private fun isCallAudioModeActive(): Boolean {
     val audioMode = audioManager.mode
     return audioMode == AudioManager.MODE_IN_CALL ||
       audioMode == AudioManager.MODE_IN_COMMUNICATION
-  }
-
-  private data class GravityVector(val x: Float, val y: Float, val z: Float)
-
-  private suspend fun sampleAveragedGravity(): GravityVector? {
-    val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return null
-    return withTimeoutOrNull(380L) {
-      suspendCancellableCoroutine { cont ->
-        var sumX = 0f
-        var sumY = 0f
-        var sumZ = 0f
-        var count = 0
-        val listener =
-          object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-              sumX += event.values.getOrElse(0) { 0f }
-              sumY += event.values.getOrElse(1) { 0f }
-              sumZ += event.values.getOrElse(2) { 0f }
-              count++
-              if (count >= 10) {
-                sensorManager.unregisterListener(this)
-                val inv = 1f / count
-                val x = sumX * inv
-                val y = sumY * inv
-                val z = sumZ * inv
-                val norm = kotlin.math.sqrt(x * x + y * y + z * z)
-                if (cont.isActive) {
-                  if (norm > 1f) {
-                    cont.resume(GravityVector(x / norm, y / norm, z / norm))
-                  } else {
-                    cont.resume(null)
-                  }
-                }
-              }
-            }
-
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-          }
-        val registered =
-          runCatching {
-            sensorManager.registerListener(listener, accel, SensorManager.SENSOR_DELAY_GAME)
-          }.getOrDefault(false)
-        if (!registered) {
-          if (cont.isActive) cont.resume(null)
-        } else {
-          cont.invokeOnCancellation { runCatching { sensorManager.unregisterListener(listener) } }
-        }
-      }
-    }
   }
 
   private fun cancelAllPendingGrace() {
@@ -1158,9 +1103,7 @@ class BluetoothGuardService : Service() {
     nowMillis: Long = System.currentTimeMillis(),
     isScreenIdle: Boolean = false,
   ): GuardEnvironmentState {
-    val audioMode = audioManager.mode
-    val isCall =
-      audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_IN_COMMUNICATION
+    val isCall = isCallAudioModeActive()
     val isInteractive = powerManager.isInteractive
     val isLocked = keyguardManager.isDeviceLocked
     val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
@@ -1190,72 +1133,6 @@ class BluetoothGuardService : Service() {
       nowMillis = nowMillis,
       localMinutesOfDay = GuardEnvironmentState.currentLocalMinutesOfDay(nowMillis),
     )
-  }
-
-  private suspend fun samplePhoneMoving(): Boolean {
-    val gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-    val linearSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-    val sensor =
-      gyroSensor ?: linearSensor ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return false
-    val threshold =
-      when {
-        gyroSensor != null -> 0.045f
-        linearSensor != null -> 0.22f
-        else -> 0.35f
-      }
-
-    return withTimeoutOrNull(450L) {
-      suspendCancellableCoroutine { cont ->
-        var baseX: Float? = null
-        var baseY: Float? = null
-        var baseZ: Float? = null
-        var movingHits = 0
-        var samples = 0
-
-        val listener =
-          object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-              val x = event.values.getOrElse(0) { 0f }
-              val y = event.values.getOrElse(1) { 0f }
-              val z = event.values.getOrElse(2) { 0f }
-              if (gyroSensor != null || linearSensor != null) {
-                val mag = kotlin.math.sqrt(x * x + y * y + z * z)
-                if (mag > threshold) movingHits++
-              } else if (baseX == null) {
-                baseX = x
-                baseY = y
-                baseZ = z
-              } else {
-                val dx = x - (baseX ?: x)
-                val dy = y - (baseY ?: y)
-                val dz = z - (baseZ ?: z)
-                val delta = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
-                if (delta > threshold) movingHits++
-              }
-              samples++
-              if (samples >= 6) {
-                sensorManager.unregisterListener(this)
-                if (cont.isActive) {
-                  cont.resume(movingHits >= 2)
-                }
-              }
-            }
-
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-          }
-
-        val registered =
-          runCatching {
-              sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
-            }
-            .getOrDefault(false)
-        if (!registered) {
-          if (cont.isActive) cont.resume(false)
-        } else {
-          cont.invokeOnCancellation { runCatching { sensorManager.unregisterListener(listener) } }
-        }
-      }
-    } ?: false
   }
 
   private suspend fun samplePocketCovered(): Boolean {

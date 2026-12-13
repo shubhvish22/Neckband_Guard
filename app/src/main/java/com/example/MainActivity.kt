@@ -3,13 +3,14 @@ package com.example
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -44,12 +45,19 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -74,6 +82,8 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DevicesScreen
 import com.example.ui.screens.RulesScreen
 import com.example.ui.theme.BluetoothGuardTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private sealed class GuardDestination(
   val route: String,
@@ -120,61 +130,25 @@ private sealed class GuardDestination(
 }
 
 class MainActivity : ComponentActivity() {
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private var pendingTouchStopRunnable: Runnable? = null
-  private var suppressTouchStopUntilMillis: Long = 0L
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     setContent {
       BluetoothGuardTheme {
-        BluetoothGuardApp(
-          onCancelPendingTouchAutoStop = {
-            suppressTouchStopUntilMillis = System.currentTimeMillis() + 600L
-            cancelPendingTouchStop()
-          }
-        )
+        BluetoothGuardApp()
       }
     }
-  }
-
-  override fun onUserInteraction() {
-    super.onUserInteraction()
-    if (!AlarmStateHolder.state.value.activeAlarm.isRinging) return
-    if (System.currentTimeMillis() < suppressTouchStopUntilMillis) return
-    cancelPendingTouchStop()
-    val runnable = Runnable {
-      if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
-        BluetoothMonitorHelper.sendServiceAction(
-          this,
-          BluetoothGuardService.ACTION_USER_USING_PHONE,
-        )
-      }
-    }
-    pendingTouchStopRunnable = runnable
-    mainHandler.postDelayed(runnable, 240L)
   }
 
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
-    cancelPendingTouchStop()
-    if (AlarmStateHolder.state.value.activeAlarm.isRinging) {
+    if (AlarmStateHolder.state.value.activeAlarm.isRinging || AlarmStateHolder.state.value.isServiceRunning) {
       BluetoothMonitorHelper.sendServiceAction(
         this,
         BluetoothGuardService.ACTION_USER_USING_PHONE,
       )
     }
-  }
-
-  override fun onDestroy() {
-    cancelPendingTouchStop()
-    super.onDestroy()
-  }
-
-  private fun cancelPendingTouchStop() {
-    pendingTouchStopRunnable?.let { mainHandler.removeCallbacks(it) }
-    pendingTouchStopRunnable = null
   }
 }
 
@@ -182,12 +156,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun BluetoothGuardApp(
   viewModel: BluetoothGuardViewModel = viewModel(),
-  onCancelPendingTouchAutoStop: () -> Unit = {},
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentDestination = backStackEntry?.destination
+  val density = LocalDensity.current
+  val coroutineScope = rememberCoroutineScope()
+  var suppressTouchReportUntilMillis by remember { mutableLongStateOf(0L) }
 
   val destinations = listOf(
     GuardDestination.Dashboard,
@@ -245,7 +221,47 @@ fun BluetoothGuardApp(
     }
   }
 
-  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+  BoxWithConstraints(
+    modifier =
+      Modifier.fillMaxSize().pointerInput(Unit) {
+        awaitEachGesture {
+          val firstDown = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+          val startUptimeMillis = firstDown.uptimeMillis
+          val initialPositions = mutableMapOf<PointerId, Offset>(firstDown.id to firstDown.position)
+          var maxPointers = 1
+          var maxDragPx = 0f
+
+          while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val pressedCount = event.changes.count { it.pressed }
+            maxPointers = maxOf(maxPointers, event.changes.size, pressedCount)
+            event.changes.forEach { change ->
+              val startPos = initialPositions.getOrPut(change.id) { change.position }
+              val distancePx = (change.position - startPos).getDistance()
+              if (distancePx > maxDragPx) {
+                maxDragPx = distancePx
+              }
+            }
+            if (event.changes.none { it.pressed }) {
+              break
+            }
+          }
+
+          val holdMillis = (SystemClock.uptimeMillis() - startUptimeMillis).coerceAtLeast(0L)
+          val dragDp = with(density) { maxDragPx.toDp().value }
+          coroutineScope.launch {
+            delay(60L)
+            if (System.currentTimeMillis() >= suppressTouchReportUntilMillis) {
+              viewModel.reportInAppTouchGesture(
+                pointerCount = maxPointers,
+                dragDistanceDp = dragDp,
+                holdDurationMillis = holdMillis,
+              )
+            }
+          }
+        }
+      }
+  ) {
     val useNavigationRail = maxWidth >= 600.dp
 
     Scaffold(
@@ -319,11 +335,11 @@ fun BluetoothGuardApp(
               ActiveAlarmBanner(
                 activeAlarm = uiState.activeAlarm,
                 onStopAlarm = {
-                  onCancelPendingTouchAutoStop()
+                  suppressTouchReportUntilMillis = System.currentTimeMillis() + 600L
                   viewModel.stopActiveAlarm()
                 },
                 onSnoozeAlarm = {
-                  onCancelPendingTouchAutoStop()
+                  suppressTouchReportUntilMillis = System.currentTimeMillis() + 600L
                   viewModel.snoozeActiveAlarm()
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

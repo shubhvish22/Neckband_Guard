@@ -99,6 +99,7 @@ fun DashboardScreen(
   val context = LocalContext.current
   val guardColors = LocalGuardColors.current
   var showSnoozePicker by remember { mutableStateOf(false) }
+  var showUsageAccessDialog by remember { mutableStateOf(false) }
 
   LazyColumn(
     modifier = modifier.fillMaxSize(),
@@ -289,10 +290,12 @@ fun DashboardScreen(
                         when {
                           watchdog.isPausedByAudioOrCall ->
                             "${watchdog.deviceName}: Audio or call active — sleep timer paused"
-                          watchdog.isMoving ->
-                            "${watchdog.deviceName}: Phone in motion — sleep timer reset (0s / ${watchdog.targetSeconds}s)"
+                          watchdog.isScreenTouched ->
+                            "${watchdog.deviceName}: Screen touched intentionally — sleep timer reset (0s / ${watchdog.targetSeconds}s)"
+                          watchdog.accidentalTouchIgnored ->
+                            "${watchdog.deviceName}: Accidental touch ignored — idle ${watchdog.idleSeconds}s / ${watchdog.targetSeconds}s"
                           else ->
-                            "${watchdog.deviceName}: Screen still — alerting in ${(watchdog.targetSeconds - watchdog.idleSeconds).coerceAtLeast(0)}s if untouched"
+                            "${watchdog.deviceName}: No screen touch — alerting in ${(watchdog.targetSeconds - watchdog.idleSeconds).coerceAtLeast(0)}s"
                         },
                       style = MaterialTheme.typography.bodySmall,
                       color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -377,19 +380,24 @@ fun DashboardScreen(
             val screenIdleCounting =
               uiState.isScreenUnlockedOn &&
                 uiState.idleWatchdog != null &&
-                !uiState.idleWatchdog.isMoving &&
+                !uiState.idleWatchdog.isScreenTouched &&
                 !uiState.idleWatchdog.isPausedByAudioOrCall &&
                 uiState.idleWatchdog.idleSeconds >= 3
             val screenLabel =
               when {
                 !uiState.isScreenUnlockedOn -> "Locked / Off"
+                uiState.idleWatchdog?.accidentalTouchIgnored == true -> "Accidental Tap"
                 screenIdleCounting -> "Screen Idle"
                 else -> "Screen In Use"
               }
             TelemetryPill(
               icon = Icons.Filled.PhoneAndroid,
               label = screenLabel,
-              active = !uiState.isScreenUnlockedOn || uiState.isScreenUnlockedOn && !screenIdleCounting,
+              active =
+                !uiState.isScreenUnlockedOn ||
+                  (uiState.isScreenUnlockedOn &&
+                    !screenIdleCounting &&
+                    uiState.idleWatchdog?.accidentalTouchIgnored != true),
               modifier = Modifier.weight(1f),
             )
             TelemetryPill(
@@ -409,6 +417,15 @@ fun DashboardScreen(
           uiState.lastSuppressionReason?.let { reason ->
             Text(
               text = "Last evaluation: ${formatSuppressionReason(reason)}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
+          if (!uiState.systemHealth.hasUsageAccess && uiState.settings.idleScreenTimeoutSeconds > 0) {
+            Text(
+              text =
+                "Tip: Enable optional Usage Access below to detect touches and app switches inside other apps.",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -818,9 +835,67 @@ fun DashboardScreen(
               }
             },
           )
+
+          HorizontalDivider(
+            modifier = Modifier.padding(vertical = 8.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+          )
+
+          HealthStatusRow(
+            icon = Icons.Filled.PhoneAndroid,
+            title = "Usage Access (Other Apps)",
+            ok = health.hasUsageAccess,
+            okText = "Granted",
+            badText = "Optional",
+            actionLabel = if (health.hasUsageAccess) "Settings" else "Enable",
+            onAction = {
+              if (health.hasUsageAccess) {
+                runCatching {
+                  context.startActivity(
+                    BluetoothMonitorHelper.usageAccessSettingsIntent()
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  )
+                }
+              } else {
+                showUsageAccessDialog = true
+              }
+            },
+          )
         }
       }
     }
+  }
+
+  if (showUsageAccessDialog) {
+    AlertDialog(
+      onDismissRequest = { showUsageAccessDialog = false },
+      title = { Text("Enable Usage Access?") },
+      text = {
+        Text(
+          text =
+            "Bluetooth Guard uses Android Usage Access strictly on your device to detect intentional app switches and touches while you use other apps—without motion sensors. This prevents false sleep alarms while reading silently and stops an active alarm when you intentionally use your phone.",
+          style = MaterialTheme.typography.bodyMedium,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showUsageAccessDialog = false
+            runCatching {
+              context.startActivity(
+                BluetoothMonitorHelper.usageAccessSettingsIntent()
+                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              )
+            }
+          }
+        ) {
+          Text("Open Settings")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showUsageAccessDialog = false }) { Text("Not Now") }
+      },
+    )
   }
 
   if (showSnoozePicker) {

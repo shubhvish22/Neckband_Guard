@@ -2,6 +2,7 @@ package com.example.bluetooth
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
@@ -13,6 +14,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.example.guard.AlarmStateHolder
@@ -63,6 +65,26 @@ object BluetoothMonitorHelper {
   fun isIgnoringBatteryOptimizations(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+  }
+
+  fun hasUsageStatsPermission(context: Context): Boolean {
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+    val mode =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        appOps.unsafeCheckOpNoThrow(
+          AppOpsManager.OPSTR_GET_USAGE_STATS,
+          Process.myUid(),
+          context.packageName,
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        appOps.checkOpNoThrow(
+          AppOpsManager.OPSTR_GET_USAGE_STATS,
+          Process.myUid(),
+          context.packageName,
+        )
+      }
+    return mode == AppOpsManager.MODE_ALLOWED
   }
 
   @SuppressLint("MissingPermission")
@@ -204,6 +226,23 @@ object BluetoothMonitorHelper {
     ContextCompat.startForegroundService(context, intent)
   }
 
+  fun sendInAppTouch(
+    context: Context,
+    pointerCount: Int,
+    dragDistanceDp: Float,
+    holdDurationMillis: Long,
+  ) {
+    if (!canStartGuardService(context)) return
+    val intent =
+      Intent(context, BluetoothGuardService::class.java).apply {
+        action = BluetoothGuardService.ACTION_REPORT_TOUCH
+        putExtra(BluetoothGuardService.EXTRA_POINTER_COUNT, pointerCount)
+        putExtra(BluetoothGuardService.EXTRA_DRAG_DP, dragDistanceDp)
+        putExtra(BluetoothGuardService.EXTRA_HOLD_MILLIS, holdDurationMillis)
+      }
+    ContextCompat.startForegroundService(context, intent)
+  }
+
   fun bluetoothSettingsIntent(): Intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
 
   fun notificationSettingsIntent(context: Context): Intent =
@@ -218,5 +257,9 @@ object BluetoothMonitorHelper {
 
   fun batteryOptimizationSettingsIntent(context: Context): Intent {
     return Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+  }
+
+  fun usageAccessSettingsIntent(): Intent {
+    return Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
   }
 }

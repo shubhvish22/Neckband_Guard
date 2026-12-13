@@ -310,7 +310,7 @@ class GuardRuleEvaluatorTest {
         isPocketCovered = false,
         isMusicActive = false,
         isCallActive = false,
-        phonePickedUpOrTilted = false,
+        hasIntentionalScreenInteraction = false,
       )
     )
 
@@ -327,7 +327,7 @@ class GuardRuleEvaluatorTest {
         isPocketCovered = false,
         isMusicActive = false,
         isCallActive = false,
-        phonePickedUpOrTilted = true,
+        hasIntentionalScreenInteraction = true,
       )
     )
 
@@ -360,7 +360,7 @@ class GuardRuleEvaluatorTest {
         isPocketCovered = false,
         isMusicActive = true,
         isCallActive = true,
-        phonePickedUpOrTilted = true,
+        hasIntentionalScreenInteraction = true,
         explicitUnlockOrWakeEvent = true,
       )
     )

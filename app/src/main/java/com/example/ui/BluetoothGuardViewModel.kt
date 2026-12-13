@@ -39,6 +39,7 @@ data class SystemHealthState(
   val hasPostNotifications: Boolean = false,
   val isBluetoothEnabled: Boolean = false,
   val isBatteryOptimizationIgnored: Boolean = false,
+  val hasUsageAccess: Boolean = false,
 ) {
   val allCriticalReady: Boolean
     get() = hasBluetoothConnect && hasPostNotifications && isBluetoothEnabled
@@ -332,6 +333,20 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
     }
   }
 
+  fun reportInAppTouchGesture(
+    pointerCount: Int,
+    dragDistanceDp: Float,
+    holdDurationMillis: Long,
+  ) {
+    if (!AlarmStateHolder.state.value.isServiceRunning) return
+    BluetoothMonitorHelper.sendInAppTouch(
+      context = appContext,
+      pointerCount = pointerCount,
+      dragDistanceDp = dragDistanceDp,
+      holdDurationMillis = holdDurationMillis,
+    )
+  }
+
   override fun onCleared() {
     previewPlayer.release()
     super.onCleared()
@@ -343,6 +358,7 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
       hasPostNotifications = BluetoothMonitorHelper.hasPostNotificationsPermission(appContext),
       isBluetoothEnabled = BluetoothMonitorHelper.isBluetoothEnabled(appContext),
       isBatteryOptimizationIgnored = BluetoothMonitorHelper.isIgnoringBatteryOptimizations(appContext),
+      hasUsageAccess = BluetoothMonitorHelper.hasUsageStatsPermission(appContext),
     )
   }
 
