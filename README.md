@@ -10,7 +10,7 @@ Created by **Shubh Vishwakarma** ([`@shubhvish22`](https://github.com/shubhvish2
 
 | Home Protection | Devices | Settings |
 | :---: | :---: | :---: |
-| <img src="docs/screenshots/home.jpg" alt="Bluetooth Guard Home Screen" width="250" /> | <img src="docs/screenshots/devices.jpg" alt="Bluetooth Guard Devices Screen" width="250" /> | <img src="docs/screenshots/settings.jpg" alt="Bluetooth Guard Settings Screen" width="250" /> |
+| <img src="docs/screenshots/Screenshot_20261213_214959_Bluetooth%20Guard.jpg" alt="Bluetooth Guard Home Screen" width="250" /> | <img src="docs/screenshots/Screenshot_20261213_215017_Bluetooth%20Guard.jpg" alt="Bluetooth Guard Devices Screen" width="250" /> | <img src="docs/screenshots/Screenshot_20261213_215023_Bluetooth%20Guard.jpg" alt="Bluetooth Guard Settings Screen" width="250" /> |
 
 ---
 
@@ -50,8 +50,6 @@ See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md) for full details.
 | `RECEIVE_BOOT_COMPLETED` | Restore protection automatically after a phone reboot if turned on. | Yes |
 | `VIBRATE` / `WAKE_LOCK` | Play alarm sound and vibration reliably while locked. | Yes |
 | `PACKAGE_USAGE_STATS` *(Optional)* | Optional on-device check to detect screen activity inside other apps for the Sleep Timer. | Optional |
-
----
 
 ---
 
