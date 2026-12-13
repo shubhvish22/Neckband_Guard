@@ -7,11 +7,15 @@ on:
       - master
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 jobs:
   build-and-test:
-    name: Build, Test & Publish Release
+    name: Build, Test, Lint & Publish Release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,7 +70,12 @@ jobs:
       - name: Run unit & Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --stacktrace
 
+      - name: Run Android Lint & Verify Release R8 Minification
+        run: |
+          ./gradlew :app:lintDebug :app:minifyReleaseWithR8 --no-daemon --no-configuration-cache --stacktrace
+
       - name: Build Signed Release AAB (if signing secrets configured)
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -81,6 +90,7 @@ jobs:
           fi
 
       - name: Upload Signed Release AAB artifact (if built)
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: bluetooth-guard-release-aab
@@ -88,6 +98,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish GitHub Release with APK / AAB
+        if: github.event_name != 'pull_request'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
