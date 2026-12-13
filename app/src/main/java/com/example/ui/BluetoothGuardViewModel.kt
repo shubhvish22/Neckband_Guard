@@ -66,6 +66,7 @@ data class BluetoothGuardUiState(
   val pairedDevices: List<PairedBluetoothDevice> = emptyList(),
   val systemHealth: SystemHealthState = SystemHealthState(),
   val isPreviewPlaying: Boolean = false,
+  val lastAccidentalTouchIgnoredMillis: Long = 0L,
   val statusBannerMessage: String? = null,
 )
 
@@ -119,6 +120,7 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
           pairedDevices = paired,
           systemHealth = health,
           isPreviewPlaying = isPreview,
+          lastAccidentalTouchIgnoredMillis = runtime.lastAccidentalTouchIgnoredMillis,
         )
       }
       .combine(bannerMessageFlow) { state, banner ->
@@ -357,6 +359,15 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
       pointerCount = pointerCount,
       dragDistanceDp = dragDistanceDp,
       holdDurationMillis = holdDurationMillis,
+    )
+  }
+
+  fun reportUserUsingPhone() {
+    val runtime = AlarmStateHolder.state.value
+    if (!runtime.isServiceRunning && !runtime.activeAlarm.isRinging) return
+    BluetoothMonitorHelper.sendServiceAction(
+      appContext,
+      BluetoothGuardService.ACTION_USER_USING_PHONE,
     )
   }
 

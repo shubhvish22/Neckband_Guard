@@ -277,7 +277,10 @@ fun DashboardScreen(
 
             AnimatedVisibility(visible = uiState.idleWatchdog != null) {
               uiState.idleWatchdog?.let { watchdog ->
-                IdleWatchdogBanner(watchdog = watchdog)
+                IdleWatchdogBanner(
+                  watchdog = watchdog,
+                  lastAccidentalTouchIgnoredMillis = uiState.lastAccidentalTouchIgnoredMillis,
+                )
               }
             }
           }
@@ -346,6 +349,7 @@ fun DashboardScreen(
             ScreenStatusPill(
               isScreenUnlockedOn = uiState.isScreenUnlockedOn,
               idleWatchdog = uiState.idleWatchdog,
+              lastAccidentalTouchIgnoredMillis = uiState.lastAccidentalTouchIgnoredMillis,
               modifier = Modifier.weight(1f),
             )
             TelemetryPill(
@@ -1191,7 +1195,15 @@ private fun PendingGraceBanner(grace: PendingGraceState) {
 }
 
 @Composable
-private fun IdleWatchdogBanner(watchdog: IdleWatchdogState) {
+private fun IdleWatchdogBanner(
+  watchdog: IdleWatchdogState,
+  lastAccidentalTouchIgnoredMillis: Long,
+) {
+  val activeGraceSeconds =
+    remember(watchdog.targetSeconds) {
+      minOf(15, (watchdog.targetSeconds / 2).coerceAtLeast(3))
+    }
+
   val elapsedSeconds by
     produceState(
       initialValue = watchdog.idleSeconds,
@@ -1214,16 +1226,41 @@ private fun IdleWatchdogBanner(watchdog: IdleWatchdogState) {
       }
     }
 
+  val isAccidentalBumpVisible by
+    produceState(
+      initialValue = false,
+      key1 = lastAccidentalTouchIgnoredMillis,
+      key2 = watchdog.startedAtMillis,
+    ) {
+      val remaining = (lastAccidentalTouchIgnoredMillis + 2500L) - System.currentTimeMillis()
+      if (
+        lastAccidentalTouchIgnoredMillis <= 0L ||
+          lastAccidentalTouchIgnoredMillis < watchdog.startedAtMillis ||
+          remaining <= 0L
+      ) {
+        value = false
+      } else {
+        value = true
+        delay(remaining)
+        value = false
+      }
+    }
+
+  val isActivelyUsingPhone =
+    !watchdog.isPausedByAudioOrCall &&
+      !isAccidentalBumpVisible &&
+      elapsedSeconds < activeGraceSeconds
+
   val statusText by
-    remember(watchdog) {
+    remember(watchdog, isAccidentalBumpVisible, isActivelyUsingPhone, activeGraceSeconds) {
       derivedStateOf {
         when {
           watchdog.isPausedByAudioOrCall ->
             "${watchdog.deviceName}: Sound or call playing — sleep alarm paused"
-          watchdog.isScreenTouched && elapsedSeconds < 3 ->
-            "${watchdog.deviceName}: Phone in use — sleep timer reset (0s / ${watchdog.targetSeconds}s)"
-          watchdog.accidentalTouchIgnored ->
+          isAccidentalBumpVisible ->
             "${watchdog.deviceName}: Quick bump ignored — checking in ${(watchdog.targetSeconds - elapsedSeconds).coerceAtLeast(0)}s"
+          isActivelyUsingPhone ->
+            "${watchdog.deviceName}: Phone in use — sleep timer waits ${watchdog.targetSeconds}s if left untouched"
           else ->
             "${watchdog.deviceName}: No phone use — alarm rings in ${(watchdog.targetSeconds - elapsedSeconds).coerceAtLeast(0)}s"
         }
@@ -1231,9 +1268,9 @@ private fun IdleWatchdogBanner(watchdog: IdleWatchdogState) {
     }
 
   val progress by
-    remember(watchdog.targetSeconds) {
+    remember(watchdog.targetSeconds, isActivelyUsingPhone) {
       derivedStateOf {
-        if (watchdog.targetSeconds > 0 && !watchdog.isPausedByAudioOrCall) {
+        if (watchdog.targetSeconds > 0 && !watchdog.isPausedByAudioOrCall && !isActivelyUsingPhone) {
           (elapsedSeconds.toFloat() / watchdog.targetSeconds.toFloat()).coerceIn(0f, 1f)
         } else {
           0f
@@ -1268,30 +1305,60 @@ private fun IdleWatchdogBanner(watchdog: IdleWatchdogState) {
 private fun ScreenStatusPill(
   isScreenUnlockedOn: Boolean,
   idleWatchdog: IdleWatchdogState?,
+  lastAccidentalTouchIgnoredMillis: Long,
   modifier: Modifier = Modifier,
 ) {
-  val passedGraceWindow by
+  val activeGraceMillis =
+    remember(idleWatchdog?.targetSeconds) {
+      val targetSeconds = idleWatchdog?.targetSeconds ?: 120
+      minOf(15_000L, (targetSeconds * 500L).coerceAtLeast(3_000L))
+    }
+
+  val isAccidentalBumpVisible by
     produceState(
       initialValue = false,
       key1 = isScreenUnlockedOn,
-      key2 = idleWatchdog?.startedAtMillis,
-      key3 = idleWatchdog?.isPausedByAudioOrCall,
+      key2 = lastAccidentalTouchIgnoredMillis,
+      key3 = idleWatchdog?.startedAtMillis,
+    ) {
+      val startedAt = idleWatchdog?.startedAtMillis ?: 0L
+      val remaining = (lastAccidentalTouchIgnoredMillis + 2500L) - System.currentTimeMillis()
+      if (
+        !isScreenUnlockedOn ||
+          lastAccidentalTouchIgnoredMillis <= 0L ||
+          lastAccidentalTouchIgnoredMillis < startedAt ||
+          remaining <= 0L
+      ) {
+        value = false
+      } else {
+        value = true
+        delay(remaining)
+        value = false
+      }
+    }
+
+  val passedGraceWindow by
+    produceState(
+      false,
+      isScreenUnlockedOn,
+      idleWatchdog?.startedAtMillis,
+      idleWatchdog?.isPausedByAudioOrCall,
+      activeGraceMillis,
     ) {
       if (
         !isScreenUnlockedOn ||
           idleWatchdog == null ||
-          idleWatchdog.isPausedByAudioOrCall ||
-          idleWatchdog.accidentalTouchIgnored
+          idleWatchdog.isPausedByAudioOrCall
       ) {
         value = false
         return@produceState
       }
       val elapsed = System.currentTimeMillis() - idleWatchdog.startedAtMillis
-      if (elapsed >= 3000L) {
+      if (elapsed >= activeGraceMillis) {
         value = true
       } else {
         value = false
-        delay(3000L - elapsed)
+        delay(activeGraceMillis - elapsed)
         value = true
       }
     }
@@ -1300,12 +1367,13 @@ private fun ScreenStatusPill(
     isScreenUnlockedOn &&
       idleWatchdog != null &&
       !idleWatchdog.isPausedByAudioOrCall &&
-      (passedGraceWindow || idleWatchdog.idleSeconds >= 3)
+      !isAccidentalBumpVisible &&
+      (passedGraceWindow || (idleWatchdog.idleSeconds * 1000L) >= activeGraceMillis)
 
   val screenLabel =
     when {
       !isScreenUnlockedOn -> "Locked / Off"
-      idleWatchdog?.accidentalTouchIgnored == true -> "Bump Ignored"
+      isAccidentalBumpVisible -> "Bump Ignored"
       screenIdleCounting -> "Phone Idle"
       else -> "In Use"
     }
@@ -1315,7 +1383,7 @@ private fun ScreenStatusPill(
     label = screenLabel,
     active =
       !isScreenUnlockedOn ||
-        (isScreenUnlockedOn && !screenIdleCounting && idleWatchdog?.accidentalTouchIgnored != true),
+        (isScreenUnlockedOn && !screenIdleCounting && !isAccidentalBumpVisible),
     modifier = modifier,
   )
 }

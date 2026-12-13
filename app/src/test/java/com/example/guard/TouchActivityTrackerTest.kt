@@ -8,7 +8,7 @@ import org.junit.Test
 class TouchActivityTrackerTest {
 
   @Test
-  fun `single quick tap is classified as accidental and does not mark intentional use`() {
+  fun `single quick tap when idle is classified as accidental and does not mark intentional use`() {
     val tracker = TouchActivityTracker()
 
     val result =
@@ -93,6 +93,42 @@ class TouchActivityTrackerTest {
   }
 
   @Test
+  fun `single tap during active usage session refreshes session instead of marking accidental`() {
+    val tracker = TouchActivityTracker()
+
+    tracker.recordTouchEvent(
+      nowMillis = 1_000L,
+      isPocketCovered = false,
+      pointerCount = 1,
+      dragDistanceDp = 25f,
+      holdDurationMillis = 120L,
+    )
+
+    val followUpTap =
+      tracker.recordTouchEvent(
+        nowMillis = 10_000L,
+        isPocketCovered = false,
+        pointerCount = 1,
+        dragDistanceDp = 2f,
+        holdDurationMillis = 80L,
+      )
+
+    assertEquals(TouchClassification.INTENTIONAL_SCREEN_USE, followUpTap)
+    assertEquals(10_000L, tracker.lastIntentionalUseTimestamp())
+
+    // After active session expires completely, a single stray tap is ignored again
+    val strayAfterIdle =
+      tracker.recordTouchEvent(
+        nowMillis = 10_000L + TouchActivityTracker.ACTIVE_SESSION_GRACE_MILLIS + 1_000L,
+        isPocketCovered = false,
+        pointerCount = 1,
+        dragDistanceDp = 2f,
+        holdDurationMillis = 80L,
+      )
+    assertEquals(TouchClassification.ACCIDENTAL_SINGLE_TAP, strayAfterIdle)
+  }
+
+  @Test
   fun `two distinct quick taps within confirmation window count as intentional screen use`() {
     val tracker = TouchActivityTracker()
 
@@ -141,11 +177,11 @@ class TouchActivityTrackerTest {
 
     assertEquals(TouchClassification.ACCIDENTAL_SINGLE_TAP, first)
     assertEquals(TouchClassification.ACCIDENTAL_SINGLE_TAP, second)
-    assertFalse(tracker.hasRecentIntentionalUse(6_000L))
+    assertFalse(tracker.hasRecentIntentionalUse(15_000L))
   }
 
   @Test
-  fun `system usage events accept app switch immediately and require two interactions otherwise`() {
+  fun `system usage events handle throttled interactions across apps and app switches`() {
     val tracker = TouchActivityTracker()
 
     val singleInteraction =
@@ -158,25 +194,26 @@ class TouchActivityTrackerTest {
     assertEquals(TouchClassification.ACCIDENTAL_SINGLE_TAP, singleInteraction)
     assertFalse(tracker.hasRecentIntentionalUse(1_200L))
 
+    // Second OS-throttled interaction 10 seconds later confirms intentional browsing/reading
     val secondInteraction =
       tracker.recordSystemUsageEvent(
-        nowMillis = 2_000L,
+        nowMillis = 11_000L,
         isPocketCovered = false,
         isAppSwitch = false,
         isUnlockEvent = false,
       )
     assertEquals(TouchClassification.INTENTIONAL_SCREEN_USE, secondInteraction)
-    assertTrue(tracker.hasRecentIntentionalUse(2_500L))
+    assertTrue(tracker.hasRecentIntentionalUse(11_500L))
 
     tracker.reset()
     val appSwitch =
       tracker.recordSystemUsageEvent(
-        nowMillis = 3_000L,
+        nowMillis = 30_000L,
         isPocketCovered = false,
         isAppSwitch = true,
         isUnlockEvent = false,
       )
     assertEquals(TouchClassification.INTENTIONAL_SCREEN_USE, appSwitch)
-    assertTrue(tracker.hasRecentIntentionalUse(3_500L))
+    assertTrue(tracker.hasRecentIntentionalUse(30_500L))
   }
 }

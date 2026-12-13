@@ -199,10 +199,23 @@ fun BluetoothGuardApp(
     }
 
   val lifecycleOwner = LocalLifecycleOwner.current
+  var wasBackgrounded by remember { mutableStateOf(true) }
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) {
-        viewModel.refreshEnvironment()
+      when (event) {
+        Lifecycle.Event.ON_STOP -> {
+          wasBackgrounded = true
+        }
+        Lifecycle.Event.ON_RESUME -> {
+          viewModel.refreshEnvironment()
+          if (wasBackgrounded) {
+            wasBackgrounded = false
+            if (System.currentTimeMillis() >= suppressTouchReportUntilMillis) {
+              viewModel.reportUserUsingPhone()
+            }
+          }
+        }
+        else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)

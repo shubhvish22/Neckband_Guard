@@ -34,7 +34,13 @@ class TouchActivityTracker {
       return TouchClassification.INTENTIONAL_SCREEN_USE
     }
 
-    return recordDiscreteInteraction(nowMillis)
+    if (hasRecentIntentionalUse(nowMillis, ACTIVE_SESSION_GRACE_MILLIS)) {
+      recentTapMillis.clear()
+      lastIntentionalUseMillis = nowMillis
+      return TouchClassification.INTENTIONAL_SCREEN_USE
+    }
+
+    return recordDiscreteInteraction(nowMillis, TAP_CONFIRM_WINDOW_MILLIS)
   }
 
   @Synchronized
@@ -55,7 +61,13 @@ class TouchActivityTracker {
       return TouchClassification.INTENTIONAL_SCREEN_USE
     }
 
-    return recordDiscreteInteraction(nowMillis)
+    if (hasRecentIntentionalUse(nowMillis, ACTIVE_SESSION_GRACE_MILLIS)) {
+      recentTapMillis.clear()
+      lastIntentionalUseMillis = nowMillis
+      return TouchClassification.INTENTIONAL_SCREEN_USE
+    }
+
+    return recordDiscreteInteraction(nowMillis, SYSTEM_INTERACTION_CONFIRM_WINDOW_MILLIS)
   }
 
   @Synchronized
@@ -78,8 +90,11 @@ class TouchActivityTracker {
     lastIntentionalUseMillis = 0L
   }
 
-  private fun recordDiscreteInteraction(nowMillis: Long): TouchClassification {
-    while (recentTapMillis.isNotEmpty() && (nowMillis - recentTapMillis.first()) > TAP_CONFIRM_WINDOW_MILLIS) {
+  private fun recordDiscreteInteraction(
+    nowMillis: Long,
+    confirmWindowMillis: Long,
+  ): TouchClassification {
+    while (recentTapMillis.isNotEmpty() && (nowMillis - recentTapMillis.first()) > confirmWindowMillis) {
       recentTapMillis.removeFirst()
     }
     if (recentTapMillis.isEmpty() || (nowMillis - recentTapMillis.last()) >= MIN_DISTINCT_TAP_GAP_MILLIS) {
@@ -95,10 +110,12 @@ class TouchActivityTracker {
   }
 
   companion object {
-    const val DELIBERATE_DRAG_DP = 24f
-    const val DELIBERATE_HOLD_MILLIS = 500L
-    const val TAP_CONFIRM_WINDOW_MILLIS = 4500L
+    const val DELIBERATE_DRAG_DP = 18f
+    const val DELIBERATE_HOLD_MILLIS = 450L
+    const val TAP_CONFIRM_WINDOW_MILLIS = 10_000L
+    const val SYSTEM_INTERACTION_CONFIRM_WINDOW_MILLIS = 35_000L
+    const val ACTIVE_SESSION_GRACE_MILLIS = 25_000L
     const val MIN_DISTINCT_TAP_GAP_MILLIS = 120L
-    const val INTENTIONAL_WINDOW_MILLIS = 3500L
+    const val INTENTIONAL_WINDOW_MILLIS = 15_000L
   }
 }
