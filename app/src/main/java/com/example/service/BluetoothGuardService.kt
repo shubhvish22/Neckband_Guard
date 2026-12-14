@@ -24,9 +24,9 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
-import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
+import android.media.AudioRecordingConfiguration
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -113,7 +113,9 @@ class BluetoothGuardService : Service() {
         BluetoothDevice.ACTION_ACL_CONNECTED,
         BluetoothDevice.ACTION_ACL_DISCONNECTED,
         BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
+        BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED,
         BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED,
+        BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED,
         Intent.ACTION_USER_PRESENT,
         Intent.ACTION_SCREEN_ON,
         Intent.ACTION_SCREEN_OFF,
@@ -137,13 +139,18 @@ class BluetoothGuardService : Service() {
   @Volatile private var currentSettings = AppSettings()
   private var isReceiverRegistered = false
   private var isAudioCallbackRegistered = false
+  private var isRecordingCallbackRegistered = false
   private var isModeListenerRegistered = false
+  @Volatile private var a2dpProxy: BluetoothA2dp? = null
+  @Volatile private var lastGuardNotificationKey: String? = null
+  @Volatile private var suppressStaleA2dpProxyUntilMillis = 0L
 
   private var wakeLock: PowerManager.WakeLock? = null
   private var wakeLockReleaseJob: Job? = null
   private var snoozeExpiryJob: Job? = null
   private var activeAlarmWatcherJob: Job? = null
   private var syncDevicesJob: Job? = null
+  private var audioSettleRecheckJob: Job? = null
   private var lastSyncedArmedFlag: Boolean? = null
   private var lastSyncedSnoozedFlag: Boolean? = null
 
@@ -209,6 +216,20 @@ class BluetoothGuardService : Service() {
               }
             }
           }
+          BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED -> {
+            val state =
+              intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothA2dp.STATE_NOT_PLAYING)
+            val isPlayingNow = state == BluetoothA2dp.STATE_PLAYING
+            suppressStaleA2dpProxyUntilMillis =
+              if (isPlayingNow) 0L else System.currentTimeMillis() + 5_000L
+            handleAudioOrCallStateChanged(
+              configs = null,
+              a2dpPlayingHint = isPlayingNow,
+            )
+          }
+          BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED -> {
+            handleAudioOrCallStateChanged(configs = null)
+          }
           Intent.ACTION_USER_PRESENT -> handleDeviceUnlocked()
           Intent.ACTION_SCREEN_ON -> handleScreenTurnedOn()
           Intent.ACTION_SCREEN_OFF -> handleScreenTurnedOff()
@@ -220,6 +241,29 @@ class BluetoothGuardService : Service() {
     object : AudioManager.AudioPlaybackCallback() {
       override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
         handleAudioOrCallStateChanged(configs)
+      }
+    }
+
+  private val audioRecordingCallback =
+    object : AudioManager.AudioRecordingCallback() {
+      override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+        handleAudioOrCallStateChanged(null)
+      }
+    }
+
+  private val a2dpProfileListener =
+    object : BluetoothProfile.ServiceListener {
+      override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
+        if (profile == BluetoothProfile.A2DP && proxy is BluetoothA2dp) {
+          a2dpProxy = proxy
+          handleAudioOrCallStateChanged(null)
+        }
+      }
+
+      override fun onServiceDisconnected(profile: Int) {
+        if (profile == BluetoothProfile.A2DP) {
+          a2dpProxy = null
+        }
       }
     }
 
@@ -408,6 +452,8 @@ class BluetoothGuardService : Service() {
       wakeLockReleaseJob = null
       syncDevicesJob?.cancel()
       syncDevicesJob = null
+      audioSettleRecheckJob?.cancel()
+      audioSettleRecheckJob = null
       cancelAllPendingGraceAndWatchdogs()
       unregisterReceiversSafely()
       alarmPlayer.release()
@@ -458,7 +504,9 @@ class BluetoothGuardService : Service() {
           addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
           addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
           addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+          addAction(BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED)
           addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+          addAction(BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED)
           addAction(Intent.ACTION_USER_PRESENT)
           addAction(Intent.ACTION_SCREEN_ON)
           addAction(Intent.ACTION_SCREEN_OFF)
@@ -478,6 +526,13 @@ class BluetoothGuardService : Service() {
       }
     }
 
+    if (!isRecordingCallbackRegistered) {
+      runCatching {
+        audioManager.registerAudioRecordingCallback(audioRecordingCallback, mainHandler)
+        isRecordingCallbackRegistered = true
+      }
+    }
+
     if (!isModeListenerRegistered && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       val listener = modeChangedListener as? AudioManager.OnModeChangedListener
       if (listener != null) {
@@ -485,6 +540,13 @@ class BluetoothGuardService : Service() {
           audioManager.addOnModeChangedListener(mainExecutor, listener)
           isModeListenerRegistered = true
         }
+      }
+    }
+
+    if (a2dpProxy == null && BluetoothMonitorHelper.hasBluetoothConnectPermission(this)) {
+      runCatching {
+        BluetoothMonitorHelper.getBluetoothAdapter(this)
+          ?.getProfileProxy(applicationContext, a2dpProfileListener, BluetoothProfile.A2DP)
       }
     }
   }
@@ -498,12 +560,24 @@ class BluetoothGuardService : Service() {
       runCatching { audioManager.unregisterAudioPlaybackCallback(audioPlaybackCallback) }
       isAudioCallbackRegistered = false
     }
+    if (isRecordingCallbackRegistered) {
+      runCatching { audioManager.unregisterAudioRecordingCallback(audioRecordingCallback) }
+      isRecordingCallbackRegistered = false
+    }
     if (isModeListenerRegistered && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       val listener = modeChangedListener as? AudioManager.OnModeChangedListener
       if (listener != null) {
         runCatching { audioManager.removeOnModeChangedListener(listener) }
       }
       isModeListenerRegistered = false
+    }
+    val proxy = a2dpProxy
+    a2dpProxy = null
+    if (proxy != null) {
+      runCatching {
+        BluetoothMonitorHelper.getBluetoothAdapter(this)
+          ?.closeProfileProxy(BluetoothProfile.A2DP, proxy)
+      }
     }
   }
 
@@ -527,6 +601,7 @@ class BluetoothGuardService : Service() {
       } ?: currentSettings.deviceAliases[address] ?: address
 
     AlarmStateHolder.markDeviceConnected(address, deviceName)
+    updateGuardNotification()
 
     val now = System.currentTimeMillis()
     val cooldownMillis = currentSettings.dedupCooldownSeconds * 1000L
@@ -692,6 +767,7 @@ class BluetoothGuardService : Service() {
     if (idleWatchdogJobs.containsKey(address)) return
 
     if (isAnyNonAlarmAudioPlaying() || isCallAudioModeActive()) {
+      AlarmStateHolder.setAudioOrCallActive(true)
       AlarmStateHolder.setIdleWatchdog(
         IdleWatchdogState(
           deviceName = deviceName,
@@ -702,6 +778,7 @@ class BluetoothGuardService : Service() {
           isPausedByAudioOrCall = true,
         )
       )
+      updateGuardNotification()
       return
     }
 
@@ -729,6 +806,7 @@ class BluetoothGuardService : Service() {
               currentSettings.idleScreenTimeoutSeconds > 0
           ) {
             if (isAnyNonAlarmAudioPlaying() || isCallAudioModeActive()) {
+              AlarmStateHolder.setAudioOrCallActive(true)
               AlarmStateHolder.setIdleWatchdog(
                 IdleWatchdogState(
                   deviceName = deviceName,
@@ -739,8 +817,10 @@ class BluetoothGuardService : Service() {
                   isPausedByAudioOrCall = true,
                 )
               )
+              updateGuardNotification()
               return@launch
             }
+            AlarmStateHolder.setAudioOrCallActive(false)
 
             val envNow = captureEnvironment(isScreenIdle = false)
             val screenBecameInactive =
@@ -786,6 +866,7 @@ class BluetoothGuardService : Service() {
                 accidentalTouchIgnored = accidentalRecent,
               )
             )
+            updateGuardNotification()
 
             val remainingMillis = (cycleStartMillis + targetMillis) - now
             if (remainingMillis <= 0L) {
@@ -799,9 +880,12 @@ class BluetoothGuardService : Service() {
               return@launch
             }
 
-            // While screen is ON and unlocked, wake every 5s only if Usage Access is enabled so cross-app scrolling/switches reset promptly; otherwise sleep until timeout.
+            // While screen is ON and unlocked, wake every 5s when Usage Access is on or a device is connected so cross-app activity and A2DP audio pause promptly; zero wakeups when locked/screen-off.
             val waitSliceMillis =
-              if (BluetoothMonitorHelper.hasUsageStatsPermission(this@BluetoothGuardService)) {
+              if (
+                BluetoothMonitorHelper.hasUsageStatsPermission(this@BluetoothGuardService) ||
+                  AlarmStateHolder.state.value.connectedDevices.isNotEmpty()
+              ) {
                 minOf(CROSS_APP_CHECK_SLICE_MILLIS, remainingMillis).coerceAtLeast(500L)
               } else {
                 remainingMillis.coerceAtLeast(500L)
@@ -815,6 +899,7 @@ class BluetoothGuardService : Service() {
               continue
             }
             if (isAnyNonAlarmAudioPlaying() || isCallAudioModeActive()) {
+              AlarmStateHolder.setAudioOrCallActive(true)
               AlarmStateHolder.setIdleWatchdog(
                 IdleWatchdogState(
                   deviceName = deviceName,
@@ -825,6 +910,7 @@ class BluetoothGuardService : Service() {
                   isPausedByAudioOrCall = true,
                 )
               )
+              updateGuardNotification()
               return@launch
             }
 
@@ -910,19 +996,27 @@ class BluetoothGuardService : Service() {
     }
   }
 
-  private fun handleAudioOrCallStateChanged(configs: List<AudioPlaybackConfiguration>?) {
+  private fun handleAudioOrCallStateChanged(
+    configs: List<AudioPlaybackConfiguration>?,
+    a2dpPlayingHint: Boolean? = null,
+    fromSettleCheck: Boolean = false,
+  ) {
     if (!AlarmStateHolder.state.value.isServiceRunning) return
     val active = AlarmStateHolder.state.value.activeAlarm
     val selfTtsSpeaking = active.isRinging && alarmPlayer.isTtsSpeakingOrRecent()
     val audioActive =
       if (selfTtsSpeaking) {
         false
-      } else if (configs != null) {
-        hasNonAlarmPlaybackInConfigs(configs) || audioManager.isMusicActive
+      } else if (a2dpPlayingHint == true) {
+        true
       } else {
-        isAnyNonAlarmAudioPlaying()
+        isAnyNonAlarmAudioPlaying(checkA2dpProxy = (a2dpPlayingHint != false))
       }
     val callActive = isCallAudioModeActive()
+    val wasAudioOrCallActive = AlarmStateHolder.state.value.isAudioOrCallActive
+    if (!selfTtsSpeaking) {
+      AlarmStateHolder.setAudioOrCallActive(audioActive || callActive)
+    }
 
     if (
       active.isRinging &&
@@ -936,8 +1030,20 @@ class BluetoothGuardService : Service() {
     if (currentSettings.effectiveStatus() != GuardStatus.ARMED) return
 
     if (audioActive || callActive) {
+      if (!fromSettleCheck && !callActive && (audioActive || wasAudioOrCallActive)) {
+        scheduleAudioSettleRecheck()
+      }
+      if (pendingGraceJobs.isNotEmpty()) {
+        pendingGraceJobs.values.forEach { it.cancel() }
+        pendingGraceJobs.clear()
+        AlarmStateHolder.setPendingGrace(null)
+        AlarmStateHolder.setLastSuppressionReason(
+          if (callActive) SuppressionReason.CALL_IN_PROGRESS else SuppressionReason.AUDIO_PLAYING,
+          if (callActive) "Stayed quiet: you are on a call" else "Stayed quiet: audio is playing",
+        )
+      }
       AlarmStateHolder.state.value.connectedDevices.forEach { (address, name) ->
-        if (idleWatchdogJobs.containsKey(address) || AlarmStateHolder.state.value.idleWatchdog?.deviceAddress == address) {
+        if (GuardRuleEvaluator.isDeviceWatched(address, currentSettings)) {
           idleWatchdogJobs.remove(address)?.cancel()
           AlarmStateHolder.setIdleWatchdog(
             IdleWatchdogState(
@@ -951,17 +1057,40 @@ class BluetoothGuardService : Service() {
           )
         }
       }
-    } else if (powerManager.isInteractive && !keyguardManager.isDeviceLocked) {
-      AlarmStateHolder.state.value.connectedDevices.forEach { (address, name) ->
-        if (
-          GuardRuleEvaluator.isDeviceWatched(address, currentSettings) &&
-            !pendingGraceJobs.containsKey(address) &&
-            !idleWatchdogJobs.containsKey(address)
-        ) {
-          startIdleScreenWatchdog(address, name)
+      updateGuardNotification()
+    } else {
+      audioSettleRecheckJob?.cancel()
+      audioSettleRecheckJob = null
+      if (AlarmStateHolder.state.value.idleWatchdog?.isPausedByAudioOrCall == true) {
+        AlarmStateHolder.setIdleWatchdog(null)
+      }
+      if (powerManager.isInteractive && !keyguardManager.isDeviceLocked) {
+        AlarmStateHolder.state.value.connectedDevices.forEach { (address, name) ->
+          if (
+            GuardRuleEvaluator.isDeviceWatched(address, currentSettings) &&
+              !pendingGraceJobs.containsKey(address) &&
+              !idleWatchdogJobs.containsKey(address)
+          ) {
+            startIdleScreenWatchdog(address, name)
+          }
         }
       }
+      updateGuardNotification()
     }
+  }
+
+  private fun scheduleAudioSettleRecheck() {
+    audioSettleRecheckJob?.cancel()
+    audioSettleRecheckJob =
+      serviceScope.launch {
+        delay(1_200L)
+        if (!isActive || !AlarmStateHolder.state.value.isServiceRunning) return@launch
+        handleAudioOrCallStateChanged(configs = null, fromSettleCheck = true)
+        if (!AlarmStateHolder.state.value.isAudioOrCallActive) return@launch
+        delay(2_300L)
+        if (!isActive || !AlarmStateHolder.state.value.isServiceRunning) return@launch
+        handleAudioOrCallStateChanged(configs = null, fromSettleCheck = true)
+      }
   }
 
   private fun handleDeviceDisconnected(device: BluetoothDevice) {
@@ -972,6 +1101,12 @@ class BluetoothGuardService : Service() {
         null
       } ?: return
     AlarmStateHolder.markDeviceDisconnected(address)
+    if (AlarmStateHolder.state.value.connectedDevices.isEmpty()) {
+      suppressStaleA2dpProxyUntilMillis = 0L
+      AlarmStateHolder.setAudioOrCallActive(
+        isAnyNonAlarmAudioPlaying(checkA2dpProxy = false) || isCallAudioModeActive()
+      )
+    }
 
     idleWatchdogJobs.remove(address)?.cancel()
     pendingGraceJobs.remove(address)?.let { job ->
@@ -984,6 +1119,7 @@ class BluetoothGuardService : Service() {
     if (active.isRinging && active.deviceAddress.equals(address, ignoreCase = true)) {
       stopActiveAlarm()
     }
+    updateGuardNotification()
   }
 
   private fun handleBluetoothTurnedOff() {
@@ -1083,6 +1219,8 @@ class BluetoothGuardService : Service() {
       isAnyNonAlarmAudioPlaying() ||
         (currentSettings.callSuppressionEnabled && isCallAudioModeActive())
     ) {
+      AlarmStateHolder.setAudioOrCallActive(true)
+      updateGuardNotification()
       return
     }
 
@@ -1115,6 +1253,9 @@ class BluetoothGuardService : Service() {
     proxyConnected.forEach { (addr, name) -> merged[addr] = name }
     pairedConnected.forEach { device -> merged[device.address] = device.name }
 
+    val audioOrCallNow = isAnyNonAlarmAudioPlaying() || isCallAudioModeActive()
+    AlarmStateHolder.setAudioOrCallActive(audioOrCallNow)
+
     merged.forEach { (address, name) ->
       AlarmStateHolder.markDeviceConnected(address, name)
       if (
@@ -1126,12 +1267,14 @@ class BluetoothGuardService : Service() {
         startIdleScreenWatchdog(address, name)
       }
     }
+    updateGuardNotification()
   }
 
   private fun suppressionSummary(reason: SuppressionReason, deviceName: String): String {
     return when (reason) {
       SuppressionReason.PHONE_IN_ACTIVE_USE ->
         "You are using your phone — sleep timer watching ($deviceName)"
+      SuppressionReason.AUDIO_PLAYING -> "Stayed quiet: audio is playing ($deviceName)"
       SuppressionReason.CALL_IN_PROGRESS -> "Stayed quiet: you are on a call ($deviceName)"
       SuppressionReason.INSIDE_QUIET_HOURS -> "Stayed quiet: Quiet Hours are on ($deviceName)"
       SuppressionReason.DEVICE_IGNORED -> "Trusted device — never rings ($deviceName)"
@@ -1440,35 +1583,33 @@ class BluetoothGuardService : Service() {
       alarmPlayer.stop()
       runCatching { notificationManager.cancel(ALARM_NOTIFICATION_ID) }
       AlarmStateHolder.clearActiveAlarm(statusMessage)
+      updateGuardNotification()
     } finally {
       releaseWakeLockSafely()
     }
   }
 
-  private fun hasNonAlarmPlaybackInConfigs(configs: List<AudioPlaybackConfiguration>): Boolean {
-    return configs.any { cfg ->
-      val attrs = cfg.audioAttributes
-      val usage = attrs.usage
-      val content = attrs.contentType
-      usage == AudioAttributes.USAGE_MEDIA ||
-        usage == AudioAttributes.USAGE_GAME ||
-        usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE ||
-        (usage == AudioAttributes.USAGE_UNKNOWN &&
-          (content == AudioAttributes.CONTENT_TYPE_MOVIE ||
-            content == AudioAttributes.CONTENT_TYPE_MUSIC))
-    }
+  @SuppressLint("MissingPermission")
+  private fun isA2dpStreamingAudio(): Boolean {
+    if (!BluetoothMonitorHelper.hasBluetoothConnectPermission(this)) return false
+    val proxy = a2dpProxy ?: return false
+    return runCatching {
+      proxy.connectedDevices.any { device -> proxy.isA2dpPlaying(device) }
+    }.getOrDefault(false)
   }
 
-  private fun isAnyNonAlarmAudioPlaying(): Boolean {
+  private fun isAnyNonAlarmAudioPlaying(checkA2dpProxy: Boolean = true): Boolean {
     if (audioManager.isMusicActive) return true
-    val playbackActive =
-      runCatching {
-        hasNonAlarmPlaybackInConfigs(audioManager.activePlaybackConfigurations)
-      }.getOrDefault(false)
-    if (playbackActive) return true
-    return runCatching {
-      audioManager.activeRecordingConfigurations.isNotEmpty()
-    }.getOrDefault(false)
+    if (
+      runCatching { audioManager.activeRecordingConfigurations.isNotEmpty() }.getOrDefault(false)
+    ) {
+      return true
+    }
+    return checkA2dpProxy &&
+      System.currentTimeMillis() >= suppressStaleA2dpProxyUntilMillis &&
+      !AlarmStateHolder.state.value.activeAlarm.isRinging &&
+      !alarmPlayer.isTtsSpeakingOrRecent() &&
+      isA2dpStreamingAudio()
   }
 
   private fun isCallAudioModeActive(): Boolean {
@@ -1498,6 +1639,7 @@ class BluetoothGuardService : Service() {
     isScreenIdle: Boolean = false,
   ): GuardEnvironmentState =
     coroutineScope {
+      val isAudio = isAnyNonAlarmAudioPlaying()
       val isCall = isCallAudioModeActive()
       val isInteractive = powerManager.isInteractive
       val isLocked = keyguardManager.isDeviceLocked
@@ -1522,6 +1664,7 @@ class BluetoothGuardService : Service() {
         isDisplayOn = isDisplayOn,
         isPocketCovered = isPocketCovered,
         isScreenIdle = isScreenIdle,
+        isAudioPlaying = isAudio,
         isCallActive = isCall,
         isBluetoothEnabled = BluetoothMonitorHelper.isBluetoothEnabled(this@BluetoothGuardService),
         hasRequiredPermissions =
@@ -1570,6 +1713,14 @@ class BluetoothGuardService : Service() {
 
   private fun updateGuardNotification() {
     if (!BluetoothMonitorHelper.hasPostNotificationsPermission(this)) return
+    val runtime = AlarmStateHolder.state.value
+    val status = currentSettings.effectiveStatus()
+    val watchdog = runtime.idleWatchdog
+    val activeAudio = runtime.isAudioOrCallActive || watchdog?.isPausedByAudioOrCall == true
+    val key =
+      "$status|${watchdog?.deviceName}|$activeAudio|${watchdog?.isScreenTouched}|${watchdog?.targetSeconds}|${runtime.connectedDevices.size}"
+    if (key == lastGuardNotificationKey) return
+    lastGuardNotificationKey = key
     runCatching {
       notificationManager.notify(GUARD_NOTIFICATION_ID, buildGuardNotification(currentSettings))
     }
@@ -1615,8 +1766,14 @@ class BluetoothGuardService : Service() {
         GuardStatus.ARMED -> {
           val watchdog = runtime.idleWatchdog
           when {
-            watchdog != null && watchdog.isPausedByAudioOrCall ->
-              "${watchdog.deviceName}: Sound or call playing — sleep alarm paused"
+            (watchdog != null && watchdog.isPausedByAudioOrCall) ||
+              (runtime.isAudioOrCallActive && runtime.connectedDevices.isNotEmpty()) -> {
+              val name =
+                watchdog?.deviceName
+                  ?: runtime.connectedDevices.values.firstOrNull()
+                  ?: "Bluetooth"
+              "$name: Sound or call playing — sleep alarm paused"
+            }
             watchdog != null && watchdog.isScreenTouched ->
               "${watchdog.deviceName}: Phone in use — sleep timer ready (${watchdog.targetSeconds}s)"
             watchdog != null ->

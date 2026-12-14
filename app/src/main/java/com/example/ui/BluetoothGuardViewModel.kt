@@ -6,7 +6,11 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.media.AudioRecordingConfiguration
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
@@ -29,6 +33,8 @@ import com.example.service.AlarmPlayer
 import com.example.service.BluetoothGuardService
 import com.example.service.BluetoothGuardTileService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -90,7 +96,23 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
   private val pairedDevicesFlow = MutableStateFlow<List<PairedBluetoothDevice>>(emptyList())
   private val systemHealthFlow = MutableStateFlow(SystemHealthState())
   private val previewPlayingFlow = MutableStateFlow(false)
+  private val audioPlayingFlow = MutableStateFlow(false)
   private val bannerMessageFlow = MutableStateFlow<String?>(null)
+
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var audioSettleJob: Job? = null
+  private val vmAudioPlaybackCallback =
+    object : AudioManager.AudioPlaybackCallback() {
+      override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+        refreshAudioPlayingWithSettle()
+      }
+    }
+  private val vmAudioRecordingCallback =
+    object : AudioManager.AudioRecordingCallback() {
+      override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+        refreshAudioPlayingWithSettle()
+      }
+    }
 
   val uiState: StateFlow<BluetoothGuardUiState> =
     combine(
@@ -103,7 +125,8 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
         val nowMillis = System.currentTimeMillis()
         val isScreenUnlockedOn =
           (powerManager?.isInteractive == true) && (keyguardManager?.isDeviceLocked == false)
-        val isAudioActive = audioManager?.isMusicActive == true
+        val isAudioActive =
+          if (runtime.isServiceRunning) runtime.isAudioOrCallActive else isDeviceAudioPlayingNow()
 
         BluetoothGuardUiState(
           settings = settings,
@@ -124,6 +147,9 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
           lastAccidentalTouchIgnoredMillis = runtime.lastAccidentalTouchIgnoredMillis,
         )
       }
+      .combine(audioPlayingFlow) { state, polledAudio ->
+        if (state.isServiceRunning) state else state.copy(isAudioActive = polledAudio)
+      }
       .combine(bannerMessageFlow) { state, banner ->
         state.copy(statusBannerMessage = banner)
       }
@@ -135,6 +161,10 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
       )
 
   init {
+    runCatching {
+      audioManager?.registerAudioPlaybackCallback(vmAudioPlaybackCallback, mainHandler)
+      audioManager?.registerAudioRecordingCallback(vmAudioRecordingCallback, mainHandler)
+    }
     refreshEnvironment()
     viewModelScope.launch(Dispatchers.IO) {
       repository.settingsFlow.collect { settings ->
@@ -157,6 +187,7 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
     viewModelScope.launch(Dispatchers.IO) {
       val health = captureSystemHealth()
       systemHealthFlow.value = health
+      audioPlayingFlow.value = isDeviceAudioPlayingNow()
       if (health.hasBluetoothConnect) {
         val initialPaired = BluetoothMonitorHelper.getPairedDevices(appContext)
         pairedDevicesFlow.value = initialPaired
@@ -374,8 +405,43 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
   }
 
   override fun onCleared() {
+    audioSettleJob?.cancel()
+    runCatching { audioManager?.unregisterAudioPlaybackCallback(vmAudioPlaybackCallback) }
+    runCatching { audioManager?.unregisterAudioRecordingCallback(vmAudioRecordingCallback) }
     previewPlayer.release()
     super.onCleared()
+  }
+
+  private fun refreshAudioPlayingWithSettle() {
+    val activeNow = isDeviceAudioPlayingNow()
+    audioPlayingFlow.value = activeNow
+    if (activeNow) {
+      audioSettleJob?.cancel()
+      audioSettleJob =
+        viewModelScope.launch(Dispatchers.Default) {
+          delay(1_200L)
+          val first = isDeviceAudioPlayingNow()
+          audioPlayingFlow.value = first
+          if (!first) return@launch
+          delay(2_300L)
+          audioPlayingFlow.value = isDeviceAudioPlayingNow()
+        }
+    } else {
+      audioSettleJob?.cancel()
+      audioSettleJob = null
+    }
+  }
+
+  private fun isDeviceAudioPlayingNow(): Boolean {
+    val manager = audioManager ?: return false
+    if (manager.isMusicActive) return true
+    if (runCatching { manager.activeRecordingConfigurations.isNotEmpty() }.getOrDefault(false)) {
+      return true
+    }
+    val mode = manager.mode
+    return mode == AudioManager.MODE_IN_CALL ||
+      mode == AudioManager.MODE_IN_COMMUNICATION ||
+      mode == AudioManager.MODE_RINGTONE
   }
 
   private fun captureSystemHealth(): SystemHealthState {

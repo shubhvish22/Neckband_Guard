@@ -82,6 +82,7 @@ data class ServiceRuntimeState(
   val liveStatusMessage: String = "Ready",
   val lastStatusUpdatedMillis: Long = 0L,
   val lastAccidentalTouchIgnoredMillis: Long = 0L,
+  val isAudioOrCallActive: Boolean = false,
 )
 
 object AlarmStateHolder {
@@ -227,6 +228,13 @@ object AlarmStateHolder {
         liveStatusMessage = message,
         lastStatusUpdatedMillis = now,
       )
+    }
+  }
+
+  fun setAudioOrCallActive(active: Boolean) {
+    _state.update { current ->
+      if (current.isAudioOrCallActive == active) current
+      else current.copy(isAudioOrCallActive = active)
     }
   }
 }

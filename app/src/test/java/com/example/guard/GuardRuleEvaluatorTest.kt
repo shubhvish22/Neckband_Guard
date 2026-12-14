@@ -44,6 +44,7 @@ class GuardRuleEvaluatorTest {
     isDisplayOn: Boolean = true,
     isPocketCovered: Boolean = false,
     isScreenIdle: Boolean = false,
+    isAudioPlaying: Boolean = false,
     isCallActive: Boolean = false,
     isBluetoothEnabled: Boolean = true,
     hasRequiredPermissions: Boolean = true,
@@ -56,6 +57,7 @@ class GuardRuleEvaluatorTest {
       isDisplayOn = isDisplayOn,
       isPocketCovered = isPocketCovered,
       isScreenIdle = isScreenIdle,
+      isAudioPlaying = isAudioPlaying,
       isCallActive = isCallActive,
       isBluetoothEnabled = isBluetoothEnabled,
       hasRequiredPermissions = hasRequiredPermissions,
@@ -143,8 +145,8 @@ class GuardRuleEvaluatorTest {
   }
 
   @Test
-  fun `suppresses during active call when call suppression enabled`() {
-    val reason =
+  fun `suppresses during active call or active audio playback`() {
+    val callReason =
       GuardRuleEvaluator.evaluateConnection(
         deviceAddress = neckbandMac,
         settings = armedSettings(callSuppressionEnabled = true),
@@ -152,7 +154,17 @@ class GuardRuleEvaluatorTest {
         isAlarmCurrentlyRinging = false,
         lastTriggeredAtMillis = null,
       )
-    assertEquals(SuppressionReason.CALL_IN_PROGRESS, reason)
+    assertEquals(SuppressionReason.CALL_IN_PROGRESS, callReason)
+
+    val audioWhileLockedReason =
+      GuardRuleEvaluator.evaluateConnection(
+        deviceAddress = neckbandMac,
+        settings = armedSettings(alertWhenUnlocked = false),
+        env = baseEnv(isInteractive = false, isDeviceLocked = true, isAudioPlaying = true),
+        isAlarmCurrentlyRinging = false,
+        lastTriggeredAtMillis = null,
+      )
+    assertEquals(SuppressionReason.AUDIO_PLAYING, audioWhileLockedReason)
   }
 
   @Test

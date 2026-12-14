@@ -1396,6 +1396,7 @@ private fun formatSuppressionReason(reason: SuppressionReason): String {
     SuppressionReason.DEVICE_IGNORED -> "Trusted device (never rings)"
     SuppressionReason.DEVICE_NOT_WATCHED -> "Device not selected"
     SuppressionReason.PHONE_IN_ACTIVE_USE -> "You are using your phone"
+    SuppressionReason.AUDIO_PLAYING -> "Audio is playing"
     SuppressionReason.CALL_IN_PROGRESS -> "You are on a call"
     SuppressionReason.INSIDE_QUIET_HOURS -> "Quiet Hours are on"
     SuppressionReason.BLUETOOTH_OFF -> "Bluetooth is turned off"

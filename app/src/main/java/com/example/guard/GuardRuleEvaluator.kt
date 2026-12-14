@@ -12,6 +12,7 @@ enum class SuppressionReason {
   DEVICE_IGNORED,
   DEVICE_NOT_WATCHED,
   PHONE_IN_ACTIVE_USE,
+  AUDIO_PLAYING,
   CALL_IN_PROGRESS,
   INSIDE_QUIET_HOURS,
   BLUETOOTH_OFF,
@@ -27,6 +28,7 @@ data class GuardEnvironmentState(
   val isDisplayOn: Boolean = true,
   val isPocketCovered: Boolean = false,
   val isScreenIdle: Boolean = false,
+  val isAudioPlaying: Boolean = false,
   val isCallActive: Boolean,
   val isBluetoothEnabled: Boolean,
   val hasRequiredPermissions: Boolean,
@@ -115,6 +117,10 @@ object GuardRuleEvaluator {
       )
     ) {
       return SuppressionReason.PHONE_IN_ACTIVE_USE
+    }
+
+    if (!settings.alertWhenUnlocked && env.isAudioPlaying) {
+      return SuppressionReason.AUDIO_PLAYING
     }
 
     if (settings.callSuppressionEnabled && env.isCallActive) {
