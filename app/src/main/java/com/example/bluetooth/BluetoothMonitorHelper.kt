@@ -291,9 +291,14 @@ object BluetoothMonitorHelper {
     val intent =
       Intent(context, BluetoothGuardService::class.java).apply {
         action = BluetoothGuardService.ACTION_START_MONITORING
+        putExtra(BluetoothGuardService.EXTRA_EXPECTS_FOREGROUND, true)
       }
     return try {
-      ContextCompat.startForegroundService(context, intent)
+      if (AlarmStateHolder.state.value.isServiceRunning) {
+        context.startService(intent)
+      } else {
+        ContextCompat.startForegroundService(context, intent)
+      }
       true
     } catch (e: SecurityException) {
       debugLog("Foreground service start blocked by permission: ${e.javaClass.simpleName}")
@@ -318,9 +323,29 @@ object BluetoothMonitorHelper {
       stopGuardService(context)
       return
     }
+    val serviceRunning = AlarmStateHolder.state.value.isServiceRunning
+    val passiveOrStopAction =
+      action == BluetoothGuardService.ACTION_USER_USING_PHONE ||
+        action == BluetoothGuardService.ACTION_REPORT_TOUCH ||
+        action == BluetoothGuardService.ACTION_STOP_ALARM ||
+        action == BluetoothGuardService.ACTION_SNOOZE_ALARM ||
+        action == BluetoothGuardService.ACTION_DISARM_GUARD
+
+    if (!serviceRunning && passiveOrStopAction) {
+      if (action == BluetoothGuardService.ACTION_STOP_ALARM || action == BluetoothGuardService.ACTION_SNOOZE_ALARM) {
+        AlarmStateHolder.clearActiveAlarm()
+      }
+      return
+    }
+
     val intent = Intent(context, BluetoothGuardService::class.java).apply { this.action = action }
     try {
-      ContextCompat.startForegroundService(context, intent)
+      if (serviceRunning) {
+        context.startService(intent)
+      } else if (canStartGuardService(context)) {
+        intent.putExtra(BluetoothGuardService.EXTRA_EXPECTS_FOREGROUND, true)
+        ContextCompat.startForegroundService(context, intent)
+      }
     } catch (e: SecurityException) {
       debugLog("Service action blocked by permission: ${e.javaClass.simpleName}")
     } catch (e: IllegalStateException) {
@@ -334,7 +359,7 @@ object BluetoothMonitorHelper {
     dragDistanceDp: Float,
     holdDurationMillis: Long,
   ) {
-    if (!canStartGuardService(context)) return
+    if (!AlarmStateHolder.state.value.isServiceRunning || !canStartGuardService(context)) return
     val intent =
       Intent(context, BluetoothGuardService::class.java).apply {
         action = BluetoothGuardService.ACTION_REPORT_TOUCH
@@ -349,7 +374,7 @@ object BluetoothMonitorHelper {
         )
       }
     try {
-      ContextCompat.startForegroundService(context, intent)
+      context.startService(intent)
     } catch (_: SecurityException) {
     } catch (_: IllegalStateException) {
     }

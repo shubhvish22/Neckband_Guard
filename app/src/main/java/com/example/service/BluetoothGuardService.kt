@@ -85,6 +85,7 @@ class BluetoothGuardService : Service() {
     const val EXTRA_POINTER_COUNT = "extra_pointer_count"
     const val EXTRA_DRAG_DP = "extra_drag_dp"
     const val EXTRA_HOLD_MILLIS = "extra_hold_millis"
+    const val EXTRA_EXPECTS_FOREGROUND = "extra_expects_foreground"
 
     const val GUARD_CHANNEL_ID = "guard_monitoring_channel"
     const val ALARM_CHANNEL_ID = "accidental_connection_alarm_channel"
@@ -137,6 +138,7 @@ class BluetoothGuardService : Service() {
   private var usageStatsManager: UsageStatsManager? = null
 
   @Volatile private var currentSettings = AppSettings()
+  @Volatile private var isForegroundPromoted = false
   private var isReceiverRegistered = false
   private var isAudioCallbackRegistered = false
   private var isRecordingCallbackRegistered = false
@@ -331,44 +333,66 @@ class BluetoothGuardService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val action = intent?.action
+    val expectsForeground = intent?.getBooleanExtra(EXTRA_EXPECTS_FOREGROUND, false) == true
+
     if (!BluetoothMonitorHelper.hasBluetoothConnectPermission(this)) {
+      if (expectsForeground && !isForegroundPromoted) {
+        BluetoothMonitorHelper.debugLog("Cannot start foreground service without BLUETOOTH_CONNECT")
+      }
       stopSelf()
       return START_NOT_STICKY
     }
 
-    val fgType =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-      } else {
-        0
+    if (!isForegroundPromoted) {
+      val shouldSkipColdStart =
+        !expectsForeground &&
+          (action == ACTION_USER_USING_PHONE ||
+            action == ACTION_REPORT_TOUCH ||
+            action == ACTION_STOP_ALARM ||
+            action == ACTION_DISARM_GUARD)
+      if (shouldSkipColdStart) {
+        if (action == ACTION_STOP_ALARM) {
+          AlarmStateHolder.clearActiveAlarm()
+        }
+        stopSelf()
+        return START_NOT_STICKY
       }
 
-    val startedForeground =
-      try {
-        ServiceCompat.startForeground(
-          this,
-          GUARD_NOTIFICATION_ID,
-          buildGuardNotification(currentSettings),
-          fgType,
-        )
-        true
-      } catch (e: SecurityException) {
-        BluetoothMonitorHelper.debugLog("startForeground blocked: ${e.javaClass.simpleName}")
-        false
-      } catch (e: IllegalStateException) {
-        BluetoothMonitorHelper.debugLog("startForeground state blocked: ${e.javaClass.simpleName}")
-        false
-      }
+      val fgType =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        } else {
+          0
+        }
 
-    if (!startedForeground) {
-      stopSelf()
-      return START_NOT_STICKY
+      val startedForeground =
+        try {
+          ServiceCompat.startForeground(
+            this,
+            GUARD_NOTIFICATION_ID,
+            buildGuardNotification(currentSettings),
+            fgType,
+          )
+          true
+        } catch (e: SecurityException) {
+          BluetoothMonitorHelper.debugLog("startForeground blocked: ${e.javaClass.simpleName}")
+          false
+        } catch (e: IllegalStateException) {
+          BluetoothMonitorHelper.debugLog("startForeground state blocked: ${e.javaClass.simpleName}")
+          false
+        }
+
+      if (!startedForeground) {
+        stopSelf()
+        return START_NOT_STICKY
+      }
+      isForegroundPromoted = true
     }
 
     AlarmStateHolder.setServiceRunning(true)
     registerReceiversIfNeeded()
 
-    val action = intent?.action
     if (action != null && action !in VALID_SERVICE_ACTIONS) {
       BluetoothMonitorHelper.debugLog("Ignored unrecognized service action")
       return START_STICKY
@@ -442,8 +466,19 @@ class BluetoothGuardService : Service() {
 
   override fun onBind(intent: Intent?): IBinder? = null
 
+  override fun onTimeout(startId: Int) {
+    BluetoothMonitorHelper.debugLog("Foreground service timeout ($startId)")
+    stopServiceCleanly()
+  }
+
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    BluetoothMonitorHelper.debugLog("Foreground service timeout ($startId, type=$fgsType)")
+    stopServiceCleanly()
+  }
+
   override fun onDestroy() {
     try {
+      isForegroundPromoted = false
       snoozeExpiryJob?.cancel()
       snoozeExpiryJob = null
       activeAlarmWatcherJob?.cancel()
@@ -1487,60 +1522,44 @@ class BluetoothGuardService : Service() {
       val event = UsageEvents.Event()
       var newestTs = startFrom
       val unlockedAndInteractive = powerManager.isInteractive && !keyguardManager.isDeviceLocked
-      while (events.hasNextEvent()) {
-        events.getNextEvent(event)
-        if (event.timeStamp <= startFrom) continue
-        if (event.timeStamp > newestTs) {
-          newestTs = event.timeStamp
-        }
-        val pkg = event.packageName
-        when (event.eventType) {
-          UsageEvents.Event.ACTIVITY_RESUMED -> {
-            val sig = if (pkg != null) "$pkg/${event.className ?: ""}" else null
-            if (isAlarmRinging || (pkg != null && pkg != packageName)) {
-              val isSwitch = isAlarmRinging || (sig != lastObservedActivitySignature)
-              if (sig != null) {
+      runCatching {
+        while (events.hasNextEvent()) {
+          events.getNextEvent(event)
+          if (event.timeStamp <= startFrom) continue
+          if (event.timeStamp > newestTs) {
+            newestTs = event.timeStamp
+          }
+          val pkg = event.packageName
+          when (event.eventType) {
+            UsageEvents.Event.ACTIVITY_RESUMED -> {
+              val sig = if (pkg != null) "$pkg/${event.className ?: ""}" else null
+              if (isAlarmRinging || (pkg != null && pkg != packageName)) {
+                val isSwitch = isAlarmRinging || (sig != lastObservedActivitySignature)
+                if (sig != null) {
+                  lastObservedActivitySignature = sig
+                }
+                touchTracker.recordSystemUsageEvent(
+                  nowMillis = event.timeStamp,
+                  isPocketCovered = isPocketCovered,
+                  isAppSwitch = isSwitch,
+                  isUnlockEvent = false,
+                )
+              } else if (sig != null) {
                 lastObservedActivitySignature = sig
               }
-              touchTracker.recordSystemUsageEvent(
-                nowMillis = event.timeStamp,
-                isPocketCovered = isPocketCovered,
-                isAppSwitch = isSwitch,
-                isUnlockEvent = false,
-              )
-            } else if (sig != null) {
-              lastObservedActivitySignature = sig
             }
-          }
-          UsageEvents.Event.ACTIVITY_PAUSED -> {
-            if (isAlarmRinging && !isPocketCovered && unlockedAndInteractive) {
-              touchTracker.recordSystemUsageEvent(
-                nowMillis = event.timeStamp,
-                isPocketCovered = false,
-                isAppSwitch = false,
-                isUnlockEvent = false,
-                treatInteractionAsIntentional = true,
-              )
+            UsageEvents.Event.ACTIVITY_PAUSED -> {
+              if (isAlarmRinging && !isPocketCovered && unlockedAndInteractive) {
+                touchTracker.recordSystemUsageEvent(
+                  nowMillis = event.timeStamp,
+                  isPocketCovered = false,
+                  isAppSwitch = false,
+                  isUnlockEvent = false,
+                  treatInteractionAsIntentional = true,
+                )
+              }
             }
-          }
-          UsageEvents.Event.KEYGUARD_HIDDEN -> {
-            touchTracker.recordSystemUsageEvent(
-              nowMillis = event.timeStamp,
-              isPocketCovered = isPocketCovered,
-              isAppSwitch = false,
-              isUnlockEvent = true,
-            )
-          }
-          UsageEvents.Event.SHORTCUT_INVOCATION -> {
-            touchTracker.recordSystemUsageEvent(
-              nowMillis = event.timeStamp,
-              isPocketCovered = isPocketCovered,
-              isAppSwitch = true,
-              isUnlockEvent = false,
-            )
-          }
-          UsageEvents.Event.SCREEN_INTERACTIVE -> {
-            if (unlockedAndInteractive) {
+            UsageEvents.Event.KEYGUARD_HIDDEN -> {
               touchTracker.recordSystemUsageEvent(
                 nowMillis = event.timeStamp,
                 isPocketCovered = isPocketCovered,
@@ -1548,22 +1567,40 @@ class BluetoothGuardService : Service() {
                 isUnlockEvent = true,
               )
             }
-          }
-          UsageEvents.Event.USER_INTERACTION -> {
-            if (unlockedAndInteractive && (isAlarmRinging || pkg != packageName)) {
-              val res =
+            UsageEvents.Event.SHORTCUT_INVOCATION -> {
+              touchTracker.recordSystemUsageEvent(
+                nowMillis = event.timeStamp,
+                isPocketCovered = isPocketCovered,
+                isAppSwitch = true,
+                isUnlockEvent = false,
+              )
+            }
+            UsageEvents.Event.SCREEN_INTERACTIVE -> {
+              if (unlockedAndInteractive) {
                 touchTracker.recordSystemUsageEvent(
                   nowMillis = event.timeStamp,
                   isPocketCovered = isPocketCovered,
                   isAppSwitch = false,
-                  isUnlockEvent = false,
-                  treatInteractionAsIntentional = !isPocketCovered,
+                  isUnlockEvent = true,
                 )
-              if (
-                res == TouchClassification.ACCIDENTAL_SINGLE_TAP &&
-                  !touchTracker.hasRecentIntentionalUse(event.timeStamp)
-              ) {
-                AlarmStateHolder.recordAccidentalTouchIgnored("Quick accidental tap ignored")
+              }
+            }
+            UsageEvents.Event.USER_INTERACTION -> {
+              if (unlockedAndInteractive && (isAlarmRinging || pkg != packageName)) {
+                val res =
+                  touchTracker.recordSystemUsageEvent(
+                    nowMillis = event.timeStamp,
+                    isPocketCovered = isPocketCovered,
+                    isAppSwitch = false,
+                    isUnlockEvent = false,
+                    treatInteractionAsIntentional = !isPocketCovered,
+                  )
+                if (
+                  res == TouchClassification.ACCIDENTAL_SINGLE_TAP &&
+                    !touchTracker.hasRecentIntentionalUse(event.timeStamp)
+                ) {
+                  AlarmStateHolder.recordAccidentalTouchIgnored("Quick accidental tap ignored")
+                }
               }
             }
           }
@@ -1905,6 +1942,7 @@ class BluetoothGuardService : Service() {
   }
 
   private fun stopServiceCleanly() {
+    isForegroundPromoted = false
     runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
     stopSelf()
   }

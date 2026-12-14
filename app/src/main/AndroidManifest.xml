@@ -50,7 +50,8 @@
             android:name=".service.BluetoothGuardService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="false" />
 
         <service
             android:name=".service.BluetoothGuardTileService"

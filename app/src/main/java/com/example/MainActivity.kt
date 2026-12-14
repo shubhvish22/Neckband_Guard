@@ -143,7 +143,10 @@ class MainActivity : ComponentActivity() {
 
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
-    if (AlarmStateHolder.state.value.activeAlarm.isRinging || AlarmStateHolder.state.value.isServiceRunning) {
+    if (
+      !isChangingConfigurations &&
+        (AlarmStateHolder.state.value.activeAlarm.isRinging || AlarmStateHolder.state.value.isServiceRunning)
+    ) {
       BluetoothMonitorHelper.sendServiceAction(
         this,
         BluetoothGuardService.ACTION_USER_USING_PHONE,
@@ -292,7 +295,10 @@ fun BluetoothGuardApp(
             val dragDp = with(density) { maxDragPx.toDp().value }
             coroutineScope.launch {
               delay(60L)
-              if (System.currentTimeMillis() >= suppressTouchReportUntilMillis) {
+              if (
+                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                  System.currentTimeMillis() >= suppressTouchReportUntilMillis
+              ) {
                 viewModel.reportInAppTouchGesture(
                   pointerCount = maxPointers,
                   dragDistanceDp = dragDp,

@@ -81,15 +81,15 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
 
   private val appContext = application.applicationContext
   private val repository = SettingsRepository(appContext)
-  private val previewPlayer by lazy(LazyThreadSafetyMode.NONE) { AlarmPlayer(appContext) }
+  private val previewPlayer by lazy { AlarmPlayer(appContext) }
 
-  private val powerManager by lazy(LazyThreadSafetyMode.NONE) {
+  private val powerManager by lazy {
     appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
   }
-  private val keyguardManager by lazy(LazyThreadSafetyMode.NONE) {
+  private val keyguardManager by lazy {
     appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
   }
-  private val audioManager by lazy(LazyThreadSafetyMode.NONE) {
+  private val audioManager by lazy {
     appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
   }
 

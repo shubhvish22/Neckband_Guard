@@ -87,10 +87,7 @@ class AlarmPlayer(context: Context) {
 
     when (settings.alarmToneMode) {
       AlarmToneMode.DEFAULT_ALARM -> {
-        startMediaLoop(resolveDefaultAlarmUri(), loop = true)
-        if (isPreview) {
-          scheduleTimedPreviewStop(8_000L, onPreviewFinished)
-        }
+        startDefaultAlarmOrBeepFallback(isPreview, onPreviewFinished)
       }
       AlarmToneMode.CUSTOM_AUDIO -> {
         val customUri =
@@ -104,9 +101,8 @@ class AlarmPlayer(context: Context) {
             false
           }
         if (!started) {
-          startMediaLoop(resolveDefaultAlarmUri(), loop = true)
-        }
-        if (isPreview) {
+          startDefaultAlarmOrBeepFallback(isPreview, onPreviewFinished)
+        } else if (isPreview) {
           scheduleTimedPreviewStop(8_000L, onPreviewFinished)
         }
       }
@@ -232,10 +228,42 @@ class AlarmPlayer(context: Context) {
     }
   }
 
-  private fun resolveDefaultAlarmUri(): Uri {
+  private fun resolveDefaultAlarmUri(): Uri? {
     return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
       ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
       ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+      ?: android.provider.Settings.System.DEFAULT_ALARM_ALERT_URI
+  }
+
+  private fun startDefaultAlarmOrBeepFallback(
+    isPreview: Boolean,
+    onPreviewFinished: (() -> Unit)?,
+  ) {
+    val defaultUri = resolveDefaultAlarmUri()
+    val started = defaultUri != null && startMediaLoop(defaultUri, loop = true)
+    if (!started) {
+      startFallbackBeepLoop(isPreview, onPreviewFinished)
+    } else if (isPreview) {
+      scheduleTimedPreviewStop(8_000L, onPreviewFinished)
+    }
+  }
+
+  private fun startFallbackBeepLoop(
+    isPreview: Boolean,
+    onPreviewFinished: (() -> Unit)?,
+  ) {
+    alarmLoopJob?.cancel()
+    if (isPreview) {
+      scheduleTimedPreviewStop(6_000L, onPreviewFinished)
+    }
+    alarmLoopJob =
+      scope.launch {
+        while (isActive && isPlaying) {
+          playShortWakeBeep()
+          if (!isActive || !isPlaying) break
+          delay(450L)
+        }
+      }
   }
 
   private fun startMediaLoop(uri: Uri, loop: Boolean = true): Boolean {
@@ -263,8 +291,10 @@ class AlarmPlayer(context: Context) {
             }
             if (isPlaying) {
               val fallback = resolveDefaultAlarmUri()
-              if (fallback != uri) {
+              if (fallback != null && fallback != uri) {
                 startMediaLoop(fallback, loop = loop)
+              } else {
+                startFallbackBeepLoop(isPreview = false, onPreviewFinished = null)
               }
             }
             true
@@ -293,7 +323,11 @@ class AlarmPlayer(context: Context) {
         if (!isPlaying) return@launch
         if (engine == null) {
           isTtsActiveInternal = false
-          startMediaLoop(resolveDefaultAlarmUri(), loop = true)
+          val uri = resolveDefaultAlarmUri()
+          if (uri == null || !startMediaLoop(uri, loop = true)) {
+            startFallbackBeepLoop(isPreview, onPreviewFinished)
+            return@launch
+          }
           if (isPreview) {
             delay(6_000L)
             stop()
@@ -320,9 +354,13 @@ class AlarmPlayer(context: Context) {
 
         while (isActive && isPlaying) {
           if (includeAlarmRingFirst) {
-            startMediaLoop(resolveDefaultAlarmUri(), loop = true)
-            delay(2_200L)
-            stopMediaPlayerOnly()
+            val ringUri = resolveDefaultAlarmUri()
+            if (ringUri != null && startMediaLoop(ringUri, loop = true)) {
+              delay(2_200L)
+              stopMediaPlayerOnly()
+            } else {
+              playShortWakeBeep()
+            }
             if (!isActive || !isPlaying) break
             delay(250L)
           } else {
@@ -335,7 +373,11 @@ class AlarmPlayer(context: Context) {
           val spoke = speakSingleUtteranceAndWait(engine, message, params)
           if (!spoke && isPlaying) {
             isTtsActiveInternal = false
-            startMediaLoop(resolveDefaultAlarmUri(), loop = true)
+            val uri = resolveDefaultAlarmUri()
+            if (uri == null || !startMediaLoop(uri, loop = true)) {
+              startFallbackBeepLoop(isPreview, onPreviewFinished)
+              return@launch
+            }
             if (isPreview) {
               delay(5_000L)
               stop()
