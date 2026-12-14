@@ -143,7 +143,7 @@ class BluetoothGuardService : Service() {
   private var isModeListenerRegistered = false
   @Volatile private var a2dpProxy: BluetoothA2dp? = null
   @Volatile private var lastGuardNotificationKey: String? = null
-  @Volatile private var suppressStaleA2dpProxyUntilMillis = 0L
+  @Volatile private var a2dpBroadcastPlaying: Boolean? = null
 
   private var wakeLock: PowerManager.WakeLock? = null
   private var wakeLockReleaseJob: Job? = null
@@ -220,8 +220,7 @@ class BluetoothGuardService : Service() {
             val state =
               intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothA2dp.STATE_NOT_PLAYING)
             val isPlayingNow = state == BluetoothA2dp.STATE_PLAYING
-            suppressStaleA2dpProxyUntilMillis =
-              if (isPlayingNow) 0L else System.currentTimeMillis() + 5_000L
+            a2dpBroadcastPlaying = isPlayingNow
             handleAudioOrCallStateChanged(
               configs = null,
               a2dpPlayingHint = isPlayingNow,
@@ -263,6 +262,7 @@ class BluetoothGuardService : Service() {
       override fun onServiceDisconnected(profile: Int) {
         if (profile == BluetoothProfile.A2DP) {
           a2dpProxy = null
+          a2dpBroadcastPlaying = null
         }
       }
     }
@@ -766,22 +766,6 @@ class BluetoothGuardService : Service() {
     }
     if (idleWatchdogJobs.containsKey(address)) return
 
-    if (isAnyNonAlarmAudioPlaying() || isCallAudioModeActive()) {
-      AlarmStateHolder.setAudioOrCallActive(true)
-      AlarmStateHolder.setIdleWatchdog(
-        IdleWatchdogState(
-          deviceName = deviceName,
-          deviceAddress = address,
-          idleSeconds = 0,
-          targetSeconds = timeoutSeconds,
-          startedAtMillis = System.currentTimeMillis(),
-          isPausedByAudioOrCall = true,
-        )
-      )
-      updateGuardNotification()
-      return
-    }
-
     lateinit var watchdogJob: Job
     watchdogJob =
       serviceScope.launch {
@@ -805,23 +789,6 @@ class BluetoothGuardService : Service() {
               currentSettings.effectiveStatus() == GuardStatus.ARMED &&
               currentSettings.idleScreenTimeoutSeconds > 0
           ) {
-            if (isAnyNonAlarmAudioPlaying() || isCallAudioModeActive()) {
-              AlarmStateHolder.setAudioOrCallActive(true)
-              AlarmStateHolder.setIdleWatchdog(
-                IdleWatchdogState(
-                  deviceName = deviceName,
-                  deviceAddress = address,
-                  idleSeconds = 0,
-                  targetSeconds = currentSettings.idleScreenTimeoutSeconds,
-                  startedAtMillis = System.currentTimeMillis(),
-                  isPausedByAudioOrCall = true,
-                )
-              )
-              updateGuardNotification()
-              return@launch
-            }
-            AlarmStateHolder.setAudioOrCallActive(false)
-
             val envNow = captureEnvironment(isScreenIdle = false)
             val screenBecameInactive =
               !envNow.isInteractive ||
@@ -839,6 +806,26 @@ class BluetoothGuardService : Service() {
               )
               return@launch
             }
+
+            if (isAnyNonAlarmAudioPlaying() || isCallAudioModeActive()) {
+              AlarmStateHolder.setAudioOrCallActive(true)
+              AlarmStateHolder.setIdleWatchdog(
+                IdleWatchdogState(
+                  deviceName = deviceName,
+                  deviceAddress = address,
+                  idleSeconds = 0,
+                  targetSeconds = currentSettings.idleScreenTimeoutSeconds,
+                  startedAtMillis = System.currentTimeMillis(),
+                  isPausedByAudioOrCall = true,
+                )
+              )
+              updateGuardNotification()
+              // Stay alive in light 2.5s checks ONLY while screen stays ON & unlocked so pausing audio immediately starts the countdown.
+              delay(2_500L)
+              cycleStartMillis = System.currentTimeMillis()
+              continue
+            }
+            AlarmStateHolder.setAudioOrCallActive(false)
 
             val targetSeconds = currentSettings.idleScreenTimeoutSeconds
             val targetMillis = targetSeconds * 1000L
@@ -911,7 +898,8 @@ class BluetoothGuardService : Service() {
                 )
               )
               updateGuardNotification()
-              return@launch
+              cycleStartMillis = System.currentTimeMillis()
+              continue
             }
 
             val postDelayEnv = captureEnvironment(isScreenIdle = false)
@@ -1044,7 +1032,6 @@ class BluetoothGuardService : Service() {
       }
       AlarmStateHolder.state.value.connectedDevices.forEach { (address, name) ->
         if (GuardRuleEvaluator.isDeviceWatched(address, currentSettings)) {
-          idleWatchdogJobs.remove(address)?.cancel()
           AlarmStateHolder.setIdleWatchdog(
             IdleWatchdogState(
               deviceName = name,
@@ -1055,23 +1042,34 @@ class BluetoothGuardService : Service() {
               isPausedByAudioOrCall = true,
             )
           )
+          if (
+            powerManager.isInteractive &&
+              !keyguardManager.isDeviceLocked &&
+              !pendingGraceJobs.containsKey(address) &&
+              !idleWatchdogJobs.containsKey(address)
+          ) {
+            startIdleScreenWatchdog(address, name)
+          }
         }
       }
       updateGuardNotification()
     } else {
       audioSettleRecheckJob?.cancel()
       audioSettleRecheckJob = null
-      if (AlarmStateHolder.state.value.idleWatchdog?.isPausedByAudioOrCall == true) {
+      val wasPaused = AlarmStateHolder.state.value.idleWatchdog?.isPausedByAudioOrCall == true
+      if (wasPaused) {
         AlarmStateHolder.setIdleWatchdog(null)
       }
       if (powerManager.isInteractive && !keyguardManager.isDeviceLocked) {
         AlarmStateHolder.state.value.connectedDevices.forEach { (address, name) ->
           if (
             GuardRuleEvaluator.isDeviceWatched(address, currentSettings) &&
-              !pendingGraceJobs.containsKey(address) &&
-              !idleWatchdogJobs.containsKey(address)
+              !pendingGraceJobs.containsKey(address)
           ) {
-            startIdleScreenWatchdog(address, name)
+            if (wasPaused || !idleWatchdogJobs.containsKey(address)) {
+              idleWatchdogJobs.remove(address)?.cancel()
+              startIdleScreenWatchdog(address, name)
+            }
           }
         }
       }
@@ -1102,7 +1100,7 @@ class BluetoothGuardService : Service() {
       } ?: return
     AlarmStateHolder.markDeviceDisconnected(address)
     if (AlarmStateHolder.state.value.connectedDevices.isEmpty()) {
-      suppressStaleA2dpProxyUntilMillis = 0L
+      a2dpBroadcastPlaying = null
       AlarmStateHolder.setAudioOrCallActive(
         isAnyNonAlarmAudioPlaying(checkA2dpProxy = false) || isCallAudioModeActive()
       )
@@ -1624,7 +1622,7 @@ class BluetoothGuardService : Service() {
       return true
     }
     return checkA2dpProxy &&
-      System.currentTimeMillis() >= suppressStaleA2dpProxyUntilMillis &&
+      a2dpBroadcastPlaying != false &&
       !AlarmStateHolder.state.value.activeAlarm.isRinging &&
       !alarmPlayer.isTtsSpeakingOrRecent() &&
       isA2dpStreamingAudio()
