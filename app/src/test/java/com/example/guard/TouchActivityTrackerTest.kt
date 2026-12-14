@@ -216,4 +216,46 @@ class TouchActivityTrackerTest {
     assertEquals(TouchClassification.INTENTIONAL_SCREEN_USE, appSwitch)
     assertTrue(tracker.hasRecentIntentionalUse(30_500L))
   }
+
+  @Test
+  fun `single tap stops ringing alarm when uncovered and throttled OS user interaction counts immediately`() {
+    val tracker = TouchActivityTracker()
+
+    val ringingTap =
+      tracker.recordTouchEvent(
+        nowMillis = 5_000L,
+        isPocketCovered = false,
+        pointerCount = 1,
+        dragDistanceDp = 2f,
+        holdDurationMillis = 50L,
+        allowSingleTap = true,
+      )
+    assertEquals(TouchClassification.INTENTIONAL_SCREEN_USE, ringingTap)
+    assertTrue(tracker.hasRecentIntentionalUse(5_200L))
+
+    // Covered pocket tap must still be ignored even when alarm is ringing
+    tracker.reset()
+    val coveredTap =
+      tracker.recordTouchEvent(
+        nowMillis = 6_000L,
+        isPocketCovered = true,
+        pointerCount = 1,
+        dragDistanceDp = 20f,
+        holdDurationMillis = 100L,
+        allowSingleTap = true,
+      )
+    assertEquals(TouchClassification.IGNORED_COVERED, coveredTap)
+
+    // Unlocked uncovered OS USER_INTERACTION event counts immediately
+    val osInteraction =
+      tracker.recordSystemUsageEvent(
+        nowMillis = 8_000L,
+        isPocketCovered = false,
+        isAppSwitch = false,
+        isUnlockEvent = false,
+        treatInteractionAsIntentional = true,
+      )
+    assertEquals(TouchClassification.INTENTIONAL_SCREEN_USE, osInteraction)
+    assertEquals(8_000L, tracker.lastIntentionalUseTimestamp())
+  }
 }

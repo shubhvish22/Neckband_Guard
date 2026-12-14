@@ -1381,7 +1381,7 @@ class BluetoothGuardService : Service() {
         try {
           val startedAt = System.currentTimeMillis()
           while (isActive && AlarmStateHolder.state.value.activeAlarm.isRinging) {
-            delay(1000L)
+            delay(600L)
             if (!AlarmStateHolder.state.value.activeAlarm.isRinging) break
             if ((System.currentTimeMillis() - startedAt) >= ALARM_WAKELOCK_TIMEOUT_MILLIS) {
               releaseWakeLockSafely()
@@ -1397,12 +1397,11 @@ class BluetoothGuardService : Service() {
             val isPocketCovered = if (isUncoveredCheckNeeded) samplePocketCovered() else false
 
             if (isInteractive && !isLocked && isDisplayOn) {
-              pollSystemUsageEvents(isPocketCovered)
+              pollSystemUsageEvents(isPocketCovered = isPocketCovered, isAlarmRinging = true)
             }
 
             val hasIntentionalTouch =
-              !isPocketCovered &&
-                touchTracker.hasRecentIntentionalUse(System.currentTimeMillis(), windowMillis = 2500L)
+              !isPocketCovered && touchTracker.lastIntentionalUseTimestamp() >= startedAt
 
             val musicActive =
               if (alarmPlayer.isTtsSpeakingOrRecent()) false else isAnyNonAlarmAudioPlaying()
@@ -1436,6 +1435,7 @@ class BluetoothGuardService : Service() {
     serviceScope.launch {
       val covered = if (currentSettings.pocketDetectionEnabled) samplePocketCovered() else false
       val now = System.currentTimeMillis()
+      val active = AlarmStateHolder.state.value.activeAlarm
       val classification =
         touchTracker.recordTouchEvent(
           nowMillis = now,
@@ -1443,6 +1443,7 @@ class BluetoothGuardService : Service() {
           pointerCount = pointerCount,
           dragDistanceDp = dragDp,
           holdDurationMillis = holdMillis,
+          allowSingleTap = active.isRinging && !currentSettings.alertWhenUnlocked,
         )
       when (classification) {
         TouchClassification.IGNORED_COVERED -> {
@@ -1452,7 +1453,6 @@ class BluetoothGuardService : Service() {
           AlarmStateHolder.recordAccidentalTouchIgnored("Quick accidental tap ignored")
         }
         TouchClassification.INTENTIONAL_SCREEN_USE -> {
-          val active = AlarmStateHolder.state.value.activeAlarm
           if (
             active.isRinging &&
               !currentSettings.alertWhenUnlocked &&
@@ -1469,7 +1469,10 @@ class BluetoothGuardService : Service() {
     }
   }
 
-  private suspend fun pollSystemUsageEvents(isPocketCovered: Boolean) {
+  private suspend fun pollSystemUsageEvents(
+    isPocketCovered: Boolean,
+    isAlarmRinging: Boolean = false,
+  ) {
     if (!BluetoothMonitorHelper.hasUsageStatsPermission(this)) return
     val mgr = usageStatsManager ?: return
     val now = System.currentTimeMillis()
@@ -1485,6 +1488,7 @@ class BluetoothGuardService : Service() {
       val events = runCatching { mgr.queryEvents(startFrom, now) }.getOrNull() ?: return@withContext
       val event = UsageEvents.Event()
       var newestTs = startFrom
+      val unlockedAndInteractive = powerManager.isInteractive && !keyguardManager.isDeviceLocked
       while (events.hasNextEvent()) {
         events.getNextEvent(event)
         if (event.timeStamp <= startFrom) continue
@@ -1495,9 +1499,11 @@ class BluetoothGuardService : Service() {
         when (event.eventType) {
           UsageEvents.Event.ACTIVITY_RESUMED -> {
             val sig = if (pkg != null) "$pkg/${event.className ?: ""}" else null
-            if (pkg != null && pkg != packageName) {
-              val isSwitch = sig != lastObservedActivitySignature
-              lastObservedActivitySignature = sig
+            if (isAlarmRinging || (pkg != null && pkg != packageName)) {
+              val isSwitch = isAlarmRinging || (sig != lastObservedActivitySignature)
+              if (sig != null) {
+                lastObservedActivitySignature = sig
+              }
               touchTracker.recordSystemUsageEvent(
                 nowMillis = event.timeStamp,
                 isPocketCovered = isPocketCovered,
@@ -1506,6 +1512,17 @@ class BluetoothGuardService : Service() {
               )
             } else if (sig != null) {
               lastObservedActivitySignature = sig
+            }
+          }
+          UsageEvents.Event.ACTIVITY_PAUSED -> {
+            if (isAlarmRinging && !isPocketCovered && unlockedAndInteractive) {
+              touchTracker.recordSystemUsageEvent(
+                nowMillis = event.timeStamp,
+                isPocketCovered = false,
+                isAppSwitch = false,
+                isUnlockEvent = false,
+                treatInteractionAsIntentional = true,
+              )
             }
           }
           UsageEvents.Event.KEYGUARD_HIDDEN -> {
@@ -1525,7 +1542,7 @@ class BluetoothGuardService : Service() {
             )
           }
           UsageEvents.Event.SCREEN_INTERACTIVE -> {
-            if (powerManager.isInteractive && !keyguardManager.isDeviceLocked) {
+            if (unlockedAndInteractive) {
               touchTracker.recordSystemUsageEvent(
                 nowMillis = event.timeStamp,
                 isPocketCovered = isPocketCovered,
@@ -1535,13 +1552,14 @@ class BluetoothGuardService : Service() {
             }
           }
           UsageEvents.Event.USER_INTERACTION -> {
-            if (pkg != packageName) {
+            if (unlockedAndInteractive && (isAlarmRinging || pkg != packageName)) {
               val res =
                 touchTracker.recordSystemUsageEvent(
                   nowMillis = event.timeStamp,
                   isPocketCovered = isPocketCovered,
                   isAppSwitch = false,
                   isUnlockEvent = false,
+                  treatInteractionAsIntentional = !isPocketCovered,
                 )
               if (
                 res == TouchClassification.ACCIDENTAL_SINGLE_TAP &&

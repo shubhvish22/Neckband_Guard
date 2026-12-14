@@ -18,6 +18,7 @@ class TouchActivityTracker {
     pointerCount: Int,
     dragDistanceDp: Float,
     holdDurationMillis: Long,
+    allowSingleTap: Boolean = false,
   ): TouchClassification {
     if (isPocketCovered) {
       recentTapMillis.clear()
@@ -28,7 +29,11 @@ class TouchActivityTracker {
       return TouchClassification.ACCIDENTAL_SINGLE_TAP
     }
 
-    if (dragDistanceDp >= DELIBERATE_DRAG_DP || holdDurationMillis >= DELIBERATE_HOLD_MILLIS) {
+    if (
+      allowSingleTap ||
+        dragDistanceDp >= DELIBERATE_DRAG_DP ||
+        holdDurationMillis >= DELIBERATE_HOLD_MILLIS
+    ) {
       recentTapMillis.clear()
       lastIntentionalUseMillis = nowMillis
       return TouchClassification.INTENTIONAL_SCREEN_USE
@@ -49,13 +54,14 @@ class TouchActivityTracker {
     isPocketCovered: Boolean,
     isAppSwitch: Boolean,
     isUnlockEvent: Boolean,
+    treatInteractionAsIntentional: Boolean = false,
   ): TouchClassification {
     if (isPocketCovered) {
       recentTapMillis.clear()
       return TouchClassification.IGNORED_COVERED
     }
 
-    if (isAppSwitch || isUnlockEvent) {
+    if (isAppSwitch || isUnlockEvent || treatInteractionAsIntentional) {
       recentTapMillis.clear()
       lastIntentionalUseMillis = nowMillis
       return TouchClassification.INTENTIONAL_SCREEN_USE

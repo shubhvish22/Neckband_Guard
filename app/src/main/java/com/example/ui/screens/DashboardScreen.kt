@@ -375,12 +375,15 @@ fun DashboardScreen(
           }
 
           if (!uiState.systemHealth.hasUsageAccess && uiState.settings.idleScreenTimeoutSeconds > 0) {
-            Text(
-              text =
-                "Tip: Turn on 'Use While in Other Apps' below so the alarm knows when you are reading or scrolling in other apps.",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            OutlinedButton(
+              onClick = { showUsageAccessDialog = true },
+              modifier = Modifier.fillMaxWidth().testTag("enable_usage_access_tip_button"),
+            ) {
+              Text(
+                text = "Turn on 'Use While in Other Apps' so scrolling or tapping in other apps stops alarms",
+                style = MaterialTheme.typography.labelMedium,
+              )
+            }
           }
         }
       }
@@ -811,7 +814,7 @@ fun DashboardScreen(
             title = "Use While in Other Apps",
             ok = health.hasUsageAccess,
             okText = "Allowed",
-            badText = "Optional",
+            badText = if (uiState.settings.idleScreenTimeoutSeconds > 0) "Needed" else "Optional",
             actionLabel = if (health.hasUsageAccess) "Settings" else "Turn On",
             onAction = {
               if (health.hasUsageAccess) {

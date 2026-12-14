@@ -208,7 +208,7 @@ fun BluetoothGuardApp(
         }
         Lifecycle.Event.ON_RESUME -> {
           viewModel.refreshEnvironment()
-          if (wasBackgrounded) {
+          if (wasBackgrounded || AlarmStateHolder.state.value.activeAlarm.isRinging) {
             wasBackgrounded = false
             if (System.currentTimeMillis() >= suppressTouchReportUntilMillis) {
               viewModel.reportUserUsingPhone()
@@ -247,12 +247,14 @@ fun BluetoothGuardApp(
   BoxWithConstraints(
     modifier =
       Modifier.fillMaxSize().pointerInput(Unit) {
+        val deliberateDragPx = with(density) { com.example.guard.TouchActivityTracker.DELIBERATE_DRAG_DP.dp.toPx() }
         awaitEachGesture {
           val firstDown = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
           val startUptimeMillis = firstDown.uptimeMillis
           val initialPositions = mutableMapOf<PointerId, Offset>(firstDown.id to firstDown.position)
           var maxPointers = 1
           var maxDragPx = 0f
+          var midGestureReported = false
 
           while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -265,21 +267,38 @@ fun BluetoothGuardApp(
                 maxDragPx = distancePx
               }
             }
+            if (
+              !midGestureReported &&
+                maxPointers <= 2 &&
+                maxDragPx >= deliberateDragPx &&
+                System.currentTimeMillis() >= suppressTouchReportUntilMillis
+            ) {
+              midGestureReported = true
+              val dragDpNow = with(density) { maxDragPx.toDp().value }
+              val holdNow = (SystemClock.uptimeMillis() - startUptimeMillis).coerceAtLeast(0L)
+              viewModel.reportInAppTouchGesture(
+                pointerCount = maxPointers,
+                dragDistanceDp = dragDpNow,
+                holdDurationMillis = holdNow,
+              )
+            }
             if (event.changes.none { it.pressed }) {
               break
             }
           }
 
-          val holdMillis = (SystemClock.uptimeMillis() - startUptimeMillis).coerceAtLeast(0L)
-          val dragDp = with(density) { maxDragPx.toDp().value }
-          coroutineScope.launch {
-            delay(60L)
-            if (System.currentTimeMillis() >= suppressTouchReportUntilMillis) {
-              viewModel.reportInAppTouchGesture(
-                pointerCount = maxPointers,
-                dragDistanceDp = dragDp,
-                holdDurationMillis = holdMillis,
-              )
+          if (!midGestureReported) {
+            val holdMillis = (SystemClock.uptimeMillis() - startUptimeMillis).coerceAtLeast(0L)
+            val dragDp = with(density) { maxDragPx.toDp().value }
+            coroutineScope.launch {
+              delay(60L)
+              if (System.currentTimeMillis() >= suppressTouchReportUntilMillis) {
+                viewModel.reportInAppTouchGesture(
+                  pointerCount = maxPointers,
+                  dragDistanceDp = dragDp,
+                  holdDurationMillis = holdMillis,
+                )
+              }
             }
           }
         }
