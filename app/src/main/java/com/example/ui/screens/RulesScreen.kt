@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,10 +56,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.bluetooth.BluetoothMonitorHelper
 import com.example.data.AlarmToneMode
 import com.example.ui.BluetoothGuardUiState
 import com.example.ui.components.formatTimeOfDay
@@ -83,6 +86,7 @@ fun RulesScreen(
   onToggleAlarmPreview: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
   val settings = uiState.settings
   var pickingStartTime by remember { mutableStateOf(false) }
   var pickingEndTime by remember { mutableStateOf(false) }
@@ -165,6 +169,29 @@ fun RulesScreen(
               steps = 19,
               modifier = Modifier.testTag("idle_screen_timeout_slider"),
             )
+            if (settings.idleScreenTimeoutSeconds > 0 && !uiState.systemHealth.hasUsageAccess) {
+              Spacer(modifier = Modifier.height(6.dp))
+              Text(
+                text =
+                  "To detect screen touches while you are in other apps, turn on 'Use While in Other Apps'. Screen-off and pocket alerts still work without it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Spacer(modifier = Modifier.height(6.dp))
+              OutlinedButton(
+                onClick = {
+                  runCatching {
+                    context.startActivity(
+                      BluetoothMonitorHelper.usageAccessSettingsIntent()
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                  }
+                },
+                modifier = Modifier.testTag("rules_usage_access_button"),
+              ) {
+                Text("Allow 'Use While in Other Apps'")
+              }
+            }
           }
 
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

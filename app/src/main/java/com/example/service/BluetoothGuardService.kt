@@ -735,7 +735,7 @@ class BluetoothGuardService : Service() {
           pollSystemUsageEvents(covered)
           if (
             isAnyNonAlarmAudioPlaying() ||
-              (!covered && touchTracker.hasRecentIntentionalUse(System.currentTimeMillis(), 3000L))
+              (!covered && touchTracker.hasRecentIntentionalUse(System.currentTimeMillis(), 10_000L))
           ) {
             AlarmStateHolder.setLastSuppressionReason(
               SuppressionReason.PHONE_IN_ACTIVE_USE,
@@ -870,6 +870,27 @@ class BluetoothGuardService : Service() {
             val targetSeconds = currentSettings.idleScreenTimeoutSeconds
             val targetMillis = targetSeconds * 1000L
             val now = System.currentTimeMillis()
+            val hasUsageAccess =
+              BluetoothMonitorHelper.hasUsageStatsPermission(this@BluetoothGuardService)
+            val appInForeground = AlarmStateHolder.state.value.isAppInForeground
+
+            if (!hasUsageAccess && !appInForeground) {
+              // Android does not expose touches in other apps without Usage Access; pause sleep timer instead of false-ringing while the user uses their phone.
+              AlarmStateHolder.setIdleWatchdog(
+                IdleWatchdogState(
+                  deviceName = deviceName,
+                  deviceAddress = address,
+                  idleSeconds = 0,
+                  targetSeconds = targetSeconds,
+                  startedAtMillis = now,
+                  isScreenTouched = true,
+                  needsUsageAccessForOtherApps = true,
+                )
+              )
+              updateGuardNotification()
+              return@launch
+            }
+
             val latestTouch = touchTracker.lastIntentionalUseTimestamp()
             if (latestTouch > cycleStartMillis && latestTouch <= now) {
               cycleStartMillis = latestTouch
@@ -935,17 +956,22 @@ class BluetoothGuardService : Service() {
               return@launch
             }
 
-            // Sample proximity only once at timeout expiry rather than on every loop tick.
-            val pocketCoveredAtExpiry =
-              if (currentSettings.pocketDetectionEnabled) samplePocketCovered() else false
-            if (pocketCoveredAtExpiry) {
-              AlarmStateHolder.setIdleWatchdog(null)
-              launchPendingGraceJob(
-                address,
-                deviceName,
-                currentSettings.graceDelaySeconds,
-                isScreenIdle = false,
+            val hasUsageAccessAfterWait =
+              BluetoothMonitorHelper.hasUsageStatsPermission(this@BluetoothGuardService)
+            val appInForegroundAfterWait = AlarmStateHolder.state.value.isAppInForeground
+            if (!hasUsageAccessAfterWait && !appInForegroundAfterWait) {
+              AlarmStateHolder.setIdleWatchdog(
+                IdleWatchdogState(
+                  deviceName = deviceName,
+                  deviceAddress = address,
+                  idleSeconds = 0,
+                  targetSeconds = currentSettings.idleScreenTimeoutSeconds,
+                  startedAtMillis = System.currentTimeMillis(),
+                  isScreenTouched = true,
+                  needsUsageAccessForOtherApps = true,
+                )
               )
+              updateGuardNotification()
               return@launch
             }
 
@@ -959,6 +985,20 @@ class BluetoothGuardService : Service() {
 
             if ((afterPollNow - cycleStartMillis) < targetMillis) {
               continue
+            }
+
+            // Sample proximity only once at timeout expiry after confirming no recent touches.
+            val pocketCoveredAtExpiry =
+              if (currentSettings.pocketDetectionEnabled) samplePocketCovered() else false
+            if (pocketCoveredAtExpiry) {
+              AlarmStateHolder.setIdleWatchdog(null)
+              launchPendingGraceJob(
+                address,
+                deviceName,
+                currentSettings.graceDelaySeconds,
+                isScreenIdle = false,
+              )
+              return@launch
             }
 
             // Timeout elapsed with zero intentional touch or audio -> escalate to grace + alarm.
@@ -975,7 +1015,11 @@ class BluetoothGuardService : Service() {
           val removedOwnJob = idleWatchdogJobs.remove(address, watchdogJob)
           if (removedOwnJob) {
             val currentWatchdog = AlarmStateHolder.state.value.idleWatchdog
-            if (currentWatchdog?.deviceAddress == address && !currentWatchdog.isPausedByAudioOrCall) {
+            if (
+              currentWatchdog?.deviceAddress == address &&
+                !currentWatchdog.isPausedByAudioOrCall &&
+                !currentWatchdog.needsUsageAccessForOtherApps
+            ) {
               AlarmStateHolder.setIdleWatchdog(null)
             }
           }
@@ -1286,14 +1330,11 @@ class BluetoothGuardService : Service() {
       return
     }
 
+    if (currentSettings.alertWhenUnlocked) return
     connected.forEach { (address, name) ->
-      val hasActiveOrPausedWatchdog =
-        idleWatchdogJobs.containsKey(address) ||
-          AlarmStateHolder.state.value.idleWatchdog?.deviceAddress == address
       if (
         GuardRuleEvaluator.isDeviceWatched(address, currentSettings) &&
-          !pendingGraceJobs.containsKey(address) &&
-          hasActiveOrPausedWatchdog
+          !pendingGraceJobs.containsKey(address)
       ) {
         idleWatchdogJobs.remove(address)?.cancel()
         AlarmStateHolder.setIdleWatchdog(null)
@@ -1498,6 +1539,7 @@ class BluetoothGuardService : Service() {
       val covered = if (currentSettings.pocketDetectionEnabled) samplePocketCovered() else false
       val now = System.currentTimeMillis()
       val active = AlarmStateHolder.state.value.activeAlarm
+      val unlockedNow = powerManager.isInteractive && !keyguardManager.isDeviceLocked
       val classification =
         touchTracker.recordTouchEvent(
           nowMillis = now,
@@ -1505,7 +1547,7 @@ class BluetoothGuardService : Service() {
           pointerCount = pointerCount,
           dragDistanceDp = dragDp,
           holdDurationMillis = holdMillis,
-          allowSingleTap = active.isRinging && !currentSettings.alertWhenUnlocked,
+          allowSingleTap = unlockedNow && !currentSettings.alertWhenUnlocked,
         )
       when (classification) {
         TouchClassification.IGNORED_COVERED -> {
@@ -1578,7 +1620,7 @@ class BluetoothGuardService : Service() {
               }
             }
             UsageEvents.Event.ACTIVITY_PAUSED -> {
-              if (isAlarmRinging && !isPocketCovered && unlockedAndInteractive) {
+              if (!isPocketCovered && unlockedAndInteractive) {
                 touchTracker.recordSystemUsageEvent(
                   nowMillis = event.timeStamp,
                   isPocketCovered = false,
@@ -1615,7 +1657,7 @@ class BluetoothGuardService : Service() {
               }
             }
             UsageEvents.Event.USER_INTERACTION -> {
-              if (unlockedAndInteractive && (isAlarmRinging || pkg != packageName)) {
+              if (unlockedAndInteractive) {
                 val res =
                   touchTracker.recordSystemUsageEvent(
                     nowMillis = event.timeStamp,
@@ -1632,6 +1674,31 @@ class BluetoothGuardService : Service() {
                 }
               }
             }
+          }
+        }
+      }
+
+      if (unlockedAndInteractive && !isPocketCovered && touchTracker.lastIntentionalUseTimestamp() <= startFrom) {
+        val stats =
+          runCatching {
+            mgr.queryUsageStats(
+              UsageStatsManager.INTERVAL_DAILY,
+              (now - 120_000L).coerceAtLeast(1L),
+              now,
+            )
+          }.getOrNull().orEmpty()
+        var newestStatTs = 0L
+        for (stat in stats) {
+          val pkg = stat.packageName
+          val lastUsed = stat.lastTimeUsed
+          if (pkg != packageName && lastUsed > startFrom && lastUsed <= now && lastUsed > newestStatTs) {
+            newestStatTs = lastUsed
+          }
+        }
+        if (newestStatTs > 0L) {
+          touchTracker.markIntentionalUse(newestStatTs)
+          if (newestStatTs > newestTs) {
+            newestTs = newestStatTs
           }
         }
       }
@@ -1800,7 +1867,7 @@ class BluetoothGuardService : Service() {
     val watchdog = runtime.idleWatchdog
     val activeAudio = runtime.isAudioOrCallActive || watchdog?.isPausedByAudioOrCall == true
     val key =
-      "$status|${watchdog?.deviceName}|$activeAudio|${watchdog?.isScreenTouched}|${watchdog?.targetSeconds}|${runtime.connectedDevices.size}"
+      "$status|${watchdog?.deviceName}|$activeAudio|${watchdog?.isScreenTouched}|${watchdog?.needsUsageAccessForOtherApps}|${watchdog?.targetSeconds}|${runtime.connectedDevices.size}"
     if (key == lastGuardNotificationKey) return
     lastGuardNotificationKey = key
     runCatching {
@@ -1856,6 +1923,8 @@ class BluetoothGuardService : Service() {
                   ?: "Bluetooth"
               "$name: Sound or call playing — sleep alarm paused"
             }
+            watchdog != null && watchdog.needsUsageAccessForOtherApps ->
+              "${watchdog.deviceName}: Allow 'Use While in Other Apps' for sleep timer outside app"
             watchdog != null && watchdog.isScreenTouched ->
               "${watchdog.deviceName}: Phone in use — sleep timer ready (${watchdog.targetSeconds}s)"
             watchdog != null ->

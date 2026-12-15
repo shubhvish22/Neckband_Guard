@@ -284,6 +284,7 @@ fun DashboardScreen(
                 IdleWatchdogBanner(
                   watchdog = watchdog,
                   lastAccidentalTouchIgnoredMillis = uiState.lastAccidentalTouchIgnoredMillis,
+                  onRequestUsageAccess = { showUsageAccessDialog = true },
                 )
               }
             }
@@ -384,7 +385,7 @@ fun DashboardScreen(
               modifier = Modifier.fillMaxWidth().testTag("enable_usage_access_tip_button"),
             ) {
               Text(
-                text = "Turn on 'Use While in Other Apps' so scrolling or tapping in other apps stops alarms",
+                text = "Turn on 'Use While in Other Apps' so the sleep timer can detect touches in other apps",
                 style = MaterialTheme.typography.labelMedium,
               )
             }
@@ -1213,6 +1214,7 @@ private fun PendingGraceBanner(grace: PendingGraceState) {
 private fun IdleWatchdogBanner(
   watchdog: IdleWatchdogState,
   lastAccidentalTouchIgnoredMillis: Long,
+  onRequestUsageAccess: () -> Unit,
 ) {
   val lifecycleOwner = LocalLifecycleOwner.current
   val activeGraceSeconds =
@@ -1225,9 +1227,13 @@ private fun IdleWatchdogBanner(
       initialValue = watchdog.idleSeconds,
       key1 = watchdog.startedAtMillis,
       key2 = watchdog.isPausedByAudioOrCall,
-      key3 = watchdog.targetSeconds,
+      key3 = "${watchdog.targetSeconds}|${watchdog.needsUsageAccessForOtherApps}",
     ) {
-      if (watchdog.isPausedByAudioOrCall || watchdog.targetSeconds <= 0) {
+      if (
+        watchdog.isPausedByAudioOrCall ||
+          watchdog.needsUsageAccessForOtherApps ||
+          watchdog.targetSeconds <= 0
+      ) {
         value = 0
         return@produceState
       }
@@ -1266,6 +1272,7 @@ private fun IdleWatchdogBanner(
 
   val isActivelyUsingPhone =
     !watchdog.isPausedByAudioOrCall &&
+      !watchdog.needsUsageAccessForOtherApps &&
       !isAccidentalBumpVisible &&
       elapsedSeconds < activeGraceSeconds
 
@@ -1275,6 +1282,8 @@ private fun IdleWatchdogBanner(
         when {
           watchdog.isPausedByAudioOrCall ->
             "${watchdog.deviceName}: Sound or call playing — sleep alarm paused"
+          watchdog.needsUsageAccessForOtherApps ->
+            "${watchdog.deviceName}: Allow 'Use While in Other Apps' so sleep timer can detect touches in other apps"
           isAccidentalBumpVisible ->
             "${watchdog.deviceName}: Quick bump ignored — checking in ${(watchdog.targetSeconds - elapsedSeconds).coerceAtLeast(0)}s"
           isActivelyUsingPhone ->
@@ -1286,9 +1295,14 @@ private fun IdleWatchdogBanner(
     }
 
   val progress by
-    remember(watchdog.targetSeconds, isActivelyUsingPhone) {
+    remember(watchdog.targetSeconds, isActivelyUsingPhone, watchdog.needsUsageAccessForOtherApps) {
       derivedStateOf {
-        if (watchdog.targetSeconds > 0 && !watchdog.isPausedByAudioOrCall && !isActivelyUsingPhone) {
+        if (
+          watchdog.targetSeconds > 0 &&
+            !watchdog.isPausedByAudioOrCall &&
+            !watchdog.needsUsageAccessForOtherApps &&
+            !isActivelyUsingPhone
+        ) {
           (elapsedSeconds.toFloat() / watchdog.targetSeconds.toFloat()).coerceIn(0f, 1f)
         } else {
           0f
@@ -1311,10 +1325,19 @@ private fun IdleWatchdogBanner(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onPrimaryContainer,
       )
-      LinearProgressIndicator(
-        progress = { progress },
-        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-      )
+      if (watchdog.needsUsageAccessForOtherApps) {
+        TextButton(
+          onClick = onRequestUsageAccess,
+          modifier = Modifier.testTag("idle_banner_usage_access_button"),
+        ) {
+          Text("Turn On 'Use While in Other Apps'")
+        }
+      } else {
+        LinearProgressIndicator(
+          progress = { progress },
+          modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+        )
+      }
     }
   }
 }
@@ -1326,6 +1349,7 @@ private fun ScreenStatusPill(
   lastAccidentalTouchIgnoredMillis: Long,
   modifier: Modifier = Modifier,
 ) {
+  val lifecycleOwner = LocalLifecycleOwner.current
   val activeGraceMillis =
     remember(idleWatchdog?.targetSeconds) {
       val targetSeconds = idleWatchdog?.targetSeconds ?: 120
@@ -1360,24 +1384,26 @@ private fun ScreenStatusPill(
       false,
       isScreenUnlockedOn,
       idleWatchdog?.startedAtMillis,
-      idleWatchdog?.isPausedByAudioOrCall,
-      activeGraceMillis,
+      "${idleWatchdog?.isPausedByAudioOrCall}|${idleWatchdog?.needsUsageAccessForOtherApps}|$activeGraceMillis",
     ) {
       if (
         !isScreenUnlockedOn ||
           idleWatchdog == null ||
-          idleWatchdog.isPausedByAudioOrCall
+          idleWatchdog.isPausedByAudioOrCall ||
+          idleWatchdog.needsUsageAccessForOtherApps
       ) {
         value = false
         return@produceState
       }
-      val elapsed = System.currentTimeMillis() - idleWatchdog.startedAtMillis
-      if (elapsed >= activeGraceMillis) {
-        value = true
-      } else {
-        value = false
-        delay(activeGraceMillis - elapsed)
-        value = true
+      lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        val elapsed = System.currentTimeMillis() - idleWatchdog.startedAtMillis
+        if (elapsed >= activeGraceMillis) {
+          value = true
+        } else {
+          value = false
+          delay(activeGraceMillis - elapsed)
+          value = true
+        }
       }
     }
 
@@ -1385,6 +1411,7 @@ private fun ScreenStatusPill(
     isScreenUnlockedOn &&
       idleWatchdog != null &&
       !idleWatchdog.isPausedByAudioOrCall &&
+      !idleWatchdog.needsUsageAccessForOtherApps &&
       !isAccidentalBumpVisible &&
       (passedGraceWindow || (idleWatchdog.idleSeconds * 1000L) >= activeGraceMillis)
 

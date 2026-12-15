@@ -206,10 +206,15 @@ fun BluetoothGuardApp(
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
+        Lifecycle.Event.ON_PAUSE -> {
+          AlarmStateHolder.setAppInForeground(false)
+        }
         Lifecycle.Event.ON_STOP -> {
+          AlarmStateHolder.setAppInForeground(false)
           wasBackgrounded = true
         }
         Lifecycle.Event.ON_RESUME -> {
+          AlarmStateHolder.setAppInForeground(true)
           viewModel.refreshEnvironment()
           if (wasBackgrounded || AlarmStateHolder.state.value.activeAlarm.isRinging) {
             wasBackgrounded = false
@@ -222,7 +227,10 @@ fun BluetoothGuardApp(
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
-    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    onDispose {
+      AlarmStateHolder.setAppInForeground(false)
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
   }
 
   val requestRuntimePermissions: () -> Unit =

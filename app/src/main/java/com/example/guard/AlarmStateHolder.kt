@@ -69,11 +69,13 @@ data class IdleWatchdogState(
   val isPausedByAudioOrCall: Boolean = false,
   val isScreenTouched: Boolean = false,
   val accidentalTouchIgnored: Boolean = false,
+  val needsUsageAccessForOtherApps: Boolean = false,
 )
 
 @Immutable
 data class ServiceRuntimeState(
   val isServiceRunning: Boolean = false,
+  val isAppInForeground: Boolean = false,
   val activeAlarm: ActiveAlarmState = ActiveAlarmState(),
   val pendingGrace: PendingGraceState? = null,
   val idleWatchdog: IdleWatchdogState? = null,
@@ -101,10 +103,18 @@ object AlarmStateHolder {
       } else {
         ServiceRuntimeState(
           isServiceRunning = false,
+          isAppInForeground = current.isAppInForeground,
           liveStatusMessage = "Protection is turned off",
           lastStatusUpdatedMillis = now,
         )
       }
+    }
+  }
+
+  fun setAppInForeground(inForeground: Boolean) {
+    _state.update { current ->
+      if (current.isAppInForeground == inForeground) current
+      else current.copy(isAppInForeground = inForeground)
     }
   }
 
@@ -134,6 +144,8 @@ object AlarmStateHolder {
           watchdog == null -> current.liveStatusMessage
           watchdog.isPausedByAudioOrCall ->
             "Sound or call playing — sleep alarm paused (${watchdog.deviceName})"
+          watchdog.needsUsageAccessForOtherApps ->
+            "Phone unlocked — allow 'Use While in Other Apps' for sleep timer outside this app"
           watchdog.isScreenTouched ->
             "Phone in use — sleep timer reset (${watchdog.deviceName})"
           watchdog.accidentalTouchIgnored ->
