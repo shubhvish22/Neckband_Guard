@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,6 +26,9 @@ import com.example.service.BluetoothGuardService
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -176,14 +180,24 @@ object BluetoothMonitorHelper {
         buildList {
           add(BluetoothProfile.A2DP)
           add(BluetoothProfile.HEADSET)
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+              runCatching { adapter.isLeAudioSupported == BluetoothStatusCodes.FEATURE_SUPPORTED }
+                .getOrDefault(false)
+          ) {
             add(BluetoothProfile.LE_AUDIO)
           }
         }
 
+      val perProfileDevices =
+        coroutineScope {
+          profiles.map { profile ->
+            async { queryProfileConnectedDevices(context, adapter, profile) }
+          }.awaitAll()
+        }
+
       val result = linkedMapOf<String, String>()
-      for (profile in profiles) {
-        val devices = queryProfileConnectedDevices(context, adapter, profile)
+      for (devices in perProfileDevices) {
         for (device in devices) {
           val addr = device.address?.uppercase() ?: continue
           val name =
@@ -205,7 +219,7 @@ object BluetoothMonitorHelper {
     profile: Int,
   ): List<BluetoothDevice> {
     if (!hasBluetoothConnectPermission(context)) return emptyList()
-    return withTimeoutOrNull(1200L) {
+    return withTimeoutOrNull(700L) {
       suspendCancellableCoroutine { cont ->
         val closed = AtomicBoolean(false)
         val listener =

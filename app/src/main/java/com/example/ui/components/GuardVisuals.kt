@@ -170,6 +170,7 @@ fun GuardRadarBackdrop(
   status: GuardStatus,
   isAlarmRinging: Boolean,
   modifier: Modifier = Modifier,
+  isPendingGrace: Boolean = false,
 ) {
   val guardColors = LocalGuardColors.current
   val targetColor =
@@ -187,7 +188,7 @@ fun GuardRadarBackdrop(
       label = "radar_color",
     )
 
-  val animateRings = isAlarmRinging || status != GuardStatus.DISARMED
+  val animateRings = isAlarmRinging || isPendingGrace
   val sweepProgressState =
     if (animateRings) {
       val infiniteTransition = rememberInfiniteTransition(label = "radar_rings")
@@ -198,7 +199,7 @@ fun GuardRadarBackdrop(
           infiniteRepeatable(
             animation =
               tween(
-                durationMillis = if (isAlarmRinging) 1100 else 2800,
+                durationMillis = if (isAlarmRinging) 1100 else 2200,
                 easing = FastOutSlowInEasing,
               ),
             repeatMode = RepeatMode.Restart,

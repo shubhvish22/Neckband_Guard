@@ -204,6 +204,19 @@ class SettingsRepository(private val context: Context) {
   suspend fun cacheDeviceAliases(devices: Map<String, String>) =
     withContext(Dispatchers.IO) {
       if (devices.isEmpty()) return@withContext
+      val currentAliases = getCurrentSettings().deviceAliases
+      val hasChanges =
+        devices.any { (addr, name) ->
+          val normalized = addr.trim().uppercase()
+          if (normalized.isEmpty()) {
+            false
+          } else {
+            val cleanName = name.replace("|", " ").trim().take(80).ifEmpty { normalized }
+            currentAliases[normalized] != cleanName
+          }
+        }
+      if (!hasChanges) return@withContext
+
       appContext.dataStore.edit { prefs ->
         var set = prefs[Keys.DEVICE_ALIASES] ?: emptySet()
         devices.forEach { (addr, name) ->

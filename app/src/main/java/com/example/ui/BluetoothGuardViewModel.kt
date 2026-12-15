@@ -413,6 +413,11 @@ class BluetoothGuardViewModel(application: Application) : AndroidViewModel(appli
   }
 
   private fun refreshAudioPlayingWithSettle() {
+    if (AlarmStateHolder.state.value.isServiceRunning) {
+      audioSettleJob?.cancel()
+      audioSettleJob = null
+      return
+    }
     val activeNow = isDeviceAudioPlayingNow()
     audioPlayingFlow.value = activeNow
     if (activeNow) {

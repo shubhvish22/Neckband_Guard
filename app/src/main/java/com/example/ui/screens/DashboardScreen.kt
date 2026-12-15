@@ -78,6 +78,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.bluetooth.BluetoothMonitorHelper
 import com.example.data.GuardStatus
 import com.example.data.WatchMode
@@ -183,6 +186,7 @@ fun DashboardScreen(
             status = status,
             isAlarmRinging = uiState.activeAlarm.isRinging,
             modifier = Modifier.matchParentSize(),
+            isPendingGrace = uiState.pendingGrace != null,
           )
 
           Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
@@ -1129,16 +1133,20 @@ private fun SnoozeCountdownText(
   modifier: Modifier = Modifier,
   suffix: String = "",
 ) {
+  val lifecycleOwner = LocalLifecycleOwner.current
   val remainingMillis by
     produceState(
       initialValue = (snoozeUntilMillis - System.currentTimeMillis()).coerceAtLeast(0L),
       key1 = snoozeUntilMillis,
+      key2 = lifecycleOwner,
     ) {
-      while (true) {
-        val next = (snoozeUntilMillis - System.currentTimeMillis()).coerceAtLeast(0L)
-        value = next
-        if (next <= 0L) break
-        delay(1000L)
+      lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        while (true) {
+          val next = (snoozeUntilMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+          value = next
+          if (next <= 0L) break
+          delay(1000L)
+        }
       }
     }
   val label by remember { derivedStateOf { "$prefix${formatDurationMillis(remainingMillis)}$suffix" } }
@@ -1153,21 +1161,25 @@ private fun SnoozeCountdownText(
 @Composable
 private fun PendingGraceBanner(grace: PendingGraceState) {
   val guardColors = LocalGuardColors.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val remainingSeconds by
     produceState(
       initialValue = grace.remainingSeconds,
       key1 = grace.deviceAddress,
       key2 = grace.endsAtMillis,
+      key3 = lifecycleOwner,
     ) {
       if (grace.endsAtMillis <= 0L) {
         value = grace.remainingSeconds
         return@produceState
       }
-      while (true) {
-        val left = ((grace.endsAtMillis - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
-        value = left
-        if (left <= 0) break
-        delay(500L)
+      lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        while (true) {
+          val left = ((grace.endsAtMillis - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
+          value = left
+          if (left <= 0) break
+          delay(500L)
+        }
       }
     }
 
@@ -1202,6 +1214,7 @@ private fun IdleWatchdogBanner(
   watchdog: IdleWatchdogState,
   lastAccidentalTouchIgnoredMillis: Long,
 ) {
+  val lifecycleOwner = LocalLifecycleOwner.current
   val activeGraceSeconds =
     remember(watchdog.targetSeconds) {
       minOf(15, (watchdog.targetSeconds / 2).coerceAtLeast(3))
@@ -1218,14 +1231,16 @@ private fun IdleWatchdogBanner(
         value = 0
         return@produceState
       }
-      while (true) {
-        val elapsed =
-          ((System.currentTimeMillis() - watchdog.startedAtMillis) / 1000L)
-            .toInt()
-            .coerceIn(0, watchdog.targetSeconds)
-        value = elapsed
-        if (elapsed >= watchdog.targetSeconds) break
-        delay(1000L)
+      lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        while (true) {
+          val elapsed =
+            ((System.currentTimeMillis() - watchdog.startedAtMillis) / 1000L)
+              .toInt()
+              .coerceIn(0, watchdog.targetSeconds)
+          value = elapsed
+          if (elapsed >= watchdog.targetSeconds) break
+          delay(1000L)
+        }
       }
     }
 
